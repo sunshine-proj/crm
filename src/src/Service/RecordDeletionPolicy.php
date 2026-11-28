@@ -4,7 +4,9 @@ namespace App\Service;
 
 use App\Entity\Client;
 use App\Entity\Project;
+use App\Repository\ConstructionContractRepository;
 use App\Repository\ExpenseRepository;
+use App\Repository\SiteDiaryEntryRepository;
 use App\Repository\ProjectDocumentRepository;
 use App\Repository\SalesDocumentRepository;
 use App\Repository\TimeEntryRepository;
@@ -12,7 +14,8 @@ use App\Repository\TimeEntryRepository;
 /**
  * Decides whether a client or project may be deleted. Deleting must never silently destroy or orphan
  * financial source data: time entries and uploaded documents would vanish through database cascades, and
- * expenses or sales documents would fail the delete with a foreign-key error.
+ * expenses or sales documents would fail the delete with a foreign-key error. Construction records (contract and
+ * everything hanging off it, site diary) are financial or site records and block the delete as well.
  */
 final class RecordDeletionPolicy
 {
@@ -21,6 +24,8 @@ final class RecordDeletionPolicy
         private readonly ExpenseRepository $expenses,
         private readonly ProjectDocumentRepository $documents,
         private readonly SalesDocumentRepository $salesDocuments,
+        private readonly ConstructionContractRepository $constructionContracts,
+        private readonly SiteDiaryEntryRepository $siteDiary,
     ) {
     }
 
@@ -31,6 +36,9 @@ final class RecordDeletionPolicy
             'time entries' => $this->timeEntries->count(['project' => $project]),
             'expenses' => $this->expenses->count(['project' => $project]),
             'documents' => $this->documents->count(['project' => $project]),
+            // The contract anchors cost codes, change orders, payment applications and subcontracts.
+            'construction contract' => $this->constructionContracts->count(['project' => $project]),
+            'site diary entries' => $this->siteDiary->count(['project' => $project]),
         ]);
     }
 

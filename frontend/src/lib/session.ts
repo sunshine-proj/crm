@@ -32,3 +32,15 @@ export function isDmsAdminToken(token: string | null): boolean {
   const roles = rolesFromToken(token);
   return roles.includes("ROLE_DMS_ADMIN") || roles.includes("ROLE_ADMIN");
 }
+
+/** Quantity surveyors (ROLE_QUANTITY_SURVEYOR) and administrators: construction contracts, costs, billing and subcontracts. */
+export function isQuantitySurveyorToken(token: string | null): boolean {
+  const roles = rolesFromToken(token);
+  return roles.includes("ROLE_QUANTITY_SURVEYOR") || roles.includes("ROLE_ADMIN");
+}
+
+/** Site managers (ROLE_SITE_MANAGER) and administrators; project managers also run the site of their own projects. */
+export function isSiteManagerToken(token: string | null): boolean {
+  const roles = rolesFromToken(token);
+  return roles.includes("ROLE_SITE_MANAGER") || roles.includes("ROLE_ADMIN");
+}

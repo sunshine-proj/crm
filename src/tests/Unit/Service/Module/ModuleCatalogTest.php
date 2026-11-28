@@ -45,7 +45,23 @@ final class ModuleCatalogTest extends TestCase
         self::assertSame(['project_operations'], ModuleCatalog::modulesForRoute('api_operations_expenses_list'));
         self::assertSame(['invoices', 'time_tracking'], ModuleCatalog::modulesForRoute('api_invoices_from_approved_time'));
         self::assertSame(['sales', 'invoices'], ModuleCatalog::modulesForRoute('api_sales_orders_invoice'));
+        self::assertSame(['construction'], ModuleCatalog::modulesForRoute('api_construction_site_diary_list'));
+        self::assertSame(['construction', 'project_operations'], ModuleCatalog::modulesForRoute('api_construction_allocations_expense'));
+        self::assertSame(['subcontracting'], ModuleCatalog::modulesForRoute('api_subcontracts_claims_verify'));
         self::assertNull(ModuleCatalog::modulesForRoute('_profiler'));
+    }
+
+    public function test_only_later_additions_default_to_off(): void
+    {
+        $off = array_values(array_filter(ModuleCatalog::keys(), static fn (string $key): bool => !ModuleCatalog::defaultEnabled($key)));
+        self::assertSame(['construction', 'subcontracting'], $off);
+        foreach (ModuleCatalog::keys() as $key) {
+            if (ModuleCatalog::defaultEnabled($key)) {
+                foreach (ModuleCatalog::MODULES[$key]['requires'] as $required) {
+                    self::assertTrue(ModuleCatalog::defaultEnabled($required), sprintf('%s is on by default but needs %s, which is off', $key, $required));
+                }
+            }
+        }
     }
 
     public function test_dependencies_exist_and_form_no_cycle(): void
@@ -65,7 +81,8 @@ final class ModuleCatalogTest extends TestCase
                 }
             }
         }
-        self::assertSame(['time_tracking', 'project_operations'], ModuleCatalog::dependents('projects'));
+        self::assertSame(['time_tracking', 'project_operations', 'construction'], ModuleCatalog::dependents('projects'));
+        self::assertSame(['subcontracting'], ModuleCatalog::dependents('construction'));
     }
 
     public function test_presets_contain_their_dependencies_and_settings_defaults_are_valid(): void

@@ -10,6 +10,7 @@ use Symfony\Contracts\Service\ResetInterface;
 
 /**
  * Read side of the module configuration: whether a module is on, whether a given user may see it, and its settings.
+ * A module without a stored row runs on its catalog default (on, unless the catalog says otherwise).
  * Visibility: an enabled module without role restrictions is visible to every signed-in user; a restricted module
  * only to users holding one of its roles (through the role hierarchy). Administrators see every enabled module.
  * The configuration is cached per request and reset between requests and scheduler runs.
@@ -31,7 +32,7 @@ final class ModuleGate implements ResetInterface
             throw new \InvalidArgumentException(sprintf('Unknown module "%s".', $key));
         }
 
-        return ($this->load()[$key] ?? null)?->isEnabled() ?? true;
+        return ($this->load()[$key] ?? null)?->isEnabled() ?? ModuleCatalog::defaultEnabled($key);
     }
 
     /** @return list<string> */

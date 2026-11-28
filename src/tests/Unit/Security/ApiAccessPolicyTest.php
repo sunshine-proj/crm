@@ -67,6 +67,30 @@ final class ApiAccessPolicyTest extends TestCase
         'api_dms_ack_inbox', 'api_dms_ack_counts', 'api_dms_ack_history', 'api_dms_ack_list', 'api_dms_ack_show', 'api_dms_ack_export', 'api_dms_ack_sheet',
         'api_dms_ack_remind', 'api_dms_ack_deadline', 'api_dms_ack_recipients', 'api_dms_ack_close', 'api_dms_ack_reissue', 'api_dms_ack_acknowledge',
         'api_dms_ack_excuse', 'api_dms_ack_reinstate', 'api_dms_ack_document', 'api_dms_ack_audience', 'api_dms_ack_send',
+        // Site diary and claim verification: readable by all; writing needs ROLE_SITE_MANAGER or the project manager (SiteAccess, inline).
+        'api_construction_site_diary_list', 'api_construction_site_diary_create', 'api_construction_site_diary_update', 'api_construction_site_diary_sign_off',
+        'api_subcontracts_claims_queue', 'api_subcontracts_claims_verify',
+        // Rejecting a claim: quantity surveyors any open claim, site managers and project managers a submitted one (inline).
+        'api_subcontracts_claims_reject',
+    ];
+
+    /** Construction commercial routes that require ROLE_QUANTITY_SURVEYOR (administrators inherit it). */
+    private const QUANTITY_SURVEYOR_ROUTES = [
+        'api_construction_contract_show', 'api_construction_contract_save',
+        'api_construction_contract_items_create', 'api_construction_contract_items_update', 'api_construction_contract_items_delete',
+        'api_construction_cost_codes_list', 'api_construction_cost_codes_create', 'api_construction_cost_codes_update',
+        'api_construction_cost_codes_forecast', 'api_construction_cost_codes_delete',
+        'api_construction_allocations_list', 'api_construction_allocations_task', 'api_construction_allocations_expense',
+        'api_construction_cost_report',
+        'api_construction_change_orders_list', 'api_construction_change_orders_create', 'api_construction_change_orders_update',
+        'api_construction_change_orders_submit', 'api_construction_change_orders_decide', 'api_construction_change_orders_withdraw',
+        'api_construction_payment_applications_list', 'api_construction_payment_applications_create',
+        'api_construction_payment_applications_show', 'api_construction_payment_applications_update',
+        'api_construction_payment_applications_delete', 'api_construction_payment_applications_submit',
+        'api_construction_payment_applications_return', 'api_construction_payment_applications_certify',
+        'api_construction_payment_applications_invoice', 'api_construction_retention_show', 'api_construction_retention_release',
+        'api_subcontracts_list', 'api_subcontracts_create', 'api_subcontracts_show', 'api_subcontracts_update',
+        'api_subcontracts_claims_create', 'api_subcontracts_claims_approve',
     ];
 
     /** Routes that require ROLE_FINANCE (administrators inherit it). */
@@ -154,7 +178,7 @@ final class ApiAccessPolicyTest extends TestCase
     public function test_every_api_route_is_classified_and_declares_the_expected_role(): void
     {
         $routes = $this->declaredRoutes();
-        $classified = [...self::USER_ROUTES, ...self::FINANCE_ROUTES, ...self::INVENTORY_ROUTES, ...self::DMS_ADMIN_ROUTES, ...self::ADMIN_ROUTES, ...self::RECORD_LEVEL, ...self::PUBLIC_ROUTES];
+        $classified = [...self::USER_ROUTES, ...self::FINANCE_ROUTES, ...self::INVENTORY_ROUTES, ...self::DMS_ADMIN_ROUTES, ...self::QUANTITY_SURVEYOR_ROUTES, ...self::ADMIN_ROUTES, ...self::RECORD_LEVEL, ...self::PUBLIC_ROUTES];
 
         self::assertSame([], array_values(array_diff(array_keys($routes), $classified)), 'Unclassified route: add it to the access policy.');
         self::assertSame([], array_values(array_diff($classified, array_keys($routes))), 'Policy lists a route that no longer exists.');
@@ -172,12 +196,16 @@ final class ApiAccessPolicyTest extends TestCase
         foreach (self::DMS_ADMIN_ROUTES as $name) {
             self::assertContains('ROLE_DMS_ADMIN', $routes[$name], sprintf('%s must require ROLE_DMS_ADMIN.', $name));
         }
+        foreach (self::QUANTITY_SURVEYOR_ROUTES as $name) {
+            self::assertSame(['ROLE_QUANTITY_SURVEYOR'], $routes[$name], sprintf('%s must require ROLE_QUANTITY_SURVEYOR.', $name));
+        }
         foreach (self::USER_ROUTES as $name) {
             self::assertContains('ROLE_USER', $routes[$name], sprintf('%s must require at least ROLE_USER.', $name));
             self::assertNotContains('ROLE_ADMIN', $routes[$name], sprintf('%s is documented as open to all users.', $name));
             self::assertNotContains('ROLE_FINANCE', $routes[$name], sprintf('%s is documented as open to all users.', $name));
             self::assertNotContains('ROLE_INVENTORY', $routes[$name], sprintf('%s is documented as open to all users.', $name));
             self::assertNotContains('ROLE_DMS_ADMIN', $routes[$name], sprintf('%s is documented as open to all users.', $name));
+            self::assertNotContains('ROLE_QUANTITY_SURVEYOR', $routes[$name], sprintf('%s is documented as open to all users.', $name));
         }
     }
 
@@ -214,6 +242,11 @@ final class ApiAccessPolicyTest extends TestCase
         self::assertNotContains('ROLE_FINANCE', $hierarchy->getReachableRoleNames(['ROLE_INVENTORY']));
         // Registry clerks get document rights only; administrators are clerks too.
         self::assertContains('ROLE_DMS_ADMIN', $hierarchy->getReachableRoleNames(['ROLE_ADMIN']));
+        // Construction roles: administrators inherit both; neither reaches finance, inventory or the other one.
+        self::assertContains('ROLE_QUANTITY_SURVEYOR', $hierarchy->getReachableRoleNames(['ROLE_ADMIN']));
+        self::assertContains('ROLE_SITE_MANAGER', $hierarchy->getReachableRoleNames(['ROLE_ADMIN']));
+        self::assertSame(['ROLE_QUANTITY_SURVEYOR', 'ROLE_USER'], $hierarchy->getReachableRoleNames(['ROLE_QUANTITY_SURVEYOR']));
+        self::assertSame(['ROLE_SITE_MANAGER', 'ROLE_USER'], $hierarchy->getReachableRoleNames(['ROLE_SITE_MANAGER']));
         self::assertSame(['ROLE_DMS_ADMIN', 'ROLE_USER'], $hierarchy->getReachableRoleNames(['ROLE_DMS_ADMIN']));
     }
 

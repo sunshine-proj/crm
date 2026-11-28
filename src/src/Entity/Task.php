@@ -32,6 +32,11 @@ class Task
 	#[ORM\JoinColumn(nullable: true, onDelete: 'SET NULL')]
 	private ?User $assignee = null;
 
+	/** Construction cost code that time logged on this task is charged to; always one of the task's project. */
+	#[ORM\ManyToOne(targetEntity: CostCode::class)]
+	#[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+	private ?CostCode $costCode = null;
+
 	#[ORM\Column(length: 20, enumType: TaskStatus::class, options: ['default' => 'todo'])]
 	private TaskStatus $status = TaskStatus::Todo;
 
@@ -93,7 +98,26 @@ class Task
 
 	public function setProject(?Project $project): static
 	{
+		if ($this->costCode !== null && $this->costCode->getProject()->getId() !== $project?->getId()) {
+			// A cost code belongs to one project; moving the task leaves it unallocated in the new one.
+			$this->costCode = null;
+		}
 		$this->project = $project;
+
+		return $this;
+	}
+
+	public function getCostCode(): ?CostCode
+	{
+		return $this->costCode;
+	}
+
+	public function allocateTo(?CostCode $costCode): static
+	{
+		if ($costCode !== null && ($this->project === null || $costCode->getProject()->getId() !== $this->project->getId())) {
+			throw new \InvalidArgumentException('The cost code belongs to another project.');
+		}
+		$this->costCode = $costCode;
 
 		return $this;
 	}

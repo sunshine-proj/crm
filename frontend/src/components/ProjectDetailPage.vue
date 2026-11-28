@@ -6,6 +6,7 @@ import { detailHref } from "../lib/route";
 import { isFinanceToken } from "../lib/session";
 import { hasModule, whenModule } from "../lib/modules";
 import { estimateProgress, formatMinutes, scopeNotes, type TimeReport } from "../lib/timeTracking";
+import ConstructionPanel from "./ConstructionPanel.vue";
 import EntityNotesPanel from "./EntityNotesPanel.vue";
 import RecordChangeHistory from "./RecordChangeHistory.vue";
 
@@ -242,6 +243,8 @@ watch(() => props.projectId, load);
           <p v-if="profitability?.budget_warning" class="error" role="alert">Approved cost has reached {{ profitability.budget_consumed_percent }}% of the budget (warning at {{ profitability.budget_warning_percent }}%).</p>
           <p v-if="profitability" class="muted">{{ profitability.basis }}</p>
         </section>
+
+        <ConstructionPanel v-if="hasModule('construction')" :project-id="project.id" />
 
         <div class="detail-card wide"><EntityNotesPanel entity-type="project" :entity-id="project.id" /></div>
         <RecordChangeHistory class="wide" record-type="project" :record-id="project.id" />

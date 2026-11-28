@@ -260,24 +260,29 @@ Status: planned, not started.
 
 Goal: a building company can run its projects in the system from tender to handover: estimating and bills of quantities, cost control by cost code, change orders, progress billing with retention, subcontractors, site operations, equipment, health and safety, quality, drawings and planning. Builds on clients and deals, projects, milestones, tasks and task dependencies, time tracking, project operations (expenses, profitability), sales and inventory (suppliers, purchase orders, goods receipts), invoices, accounting, document management and the Phase 9 module catalog.
 
-Status: planned, not started.
+Status: core slice implemented on 2026-11-28: construction and subcontracting modules and roles, contract and cost codes, cost control with forecast and cost-to-cost revenue, change orders, progress billing with retention and certificate invoices, subcontract agreements and claims, and the site diary. Verified with PHPUnit (full SQLite suite) and `scripts/verify-migrations.sh` on PostgreSQL 17, plus Vitest and `npm run build`. The construction flows have not yet run against PostgreSQL, and nobody has clicked through them in a running browser. The other groups below remain open.
+
+Decisions (2026-11-28): general contractor first; EU-generic rules (configurable retention, reverse charge as an optional tax code on certificate invoices, no country-specific contract form); revenue recognised by cost-to-cost percentage of completion. Both modules are off by default (`default_enabled: false` in the catalog), so existing installations do not change until an administrator switches them on.
 
 ### Decisions to make before implementation
 
-- [ ] Company type: general contractor, specialist subcontractor, developer, or a mix. A general contractor needs subcontractor management most; a subcontractor needs estimating and progress billing; a developer also needs property units and sales.
-- [ ] Country and contract forms (FIDIC or national standards): retention customs, certification process, construction VAT rules (for example domestic reverse charge).
+- [x] Company type: general contractor (decided 2026-11-28). Specialist-subcontractor billing and developer needs (property units and sales) stay open.
+- [x] Country and contract forms: EU generic for now (decided 2026-11-28). Retention is a contract percentage, the certifier is recorded by name, and reverse charge is the contract's certificate tax code. A national contract form (FIDIC or a national standard) is still open.
 - [ ] Number of concurrent projects and the split between own crews and subcontracted work.
 - [ ] Whether site staff need offline mobile use, which shapes the frontend architecture before site features are built.
 - [ ] Existing tools to import from or integrate with: Excel bills of quantities, MS Project or Primavera schedules, payroll system.
-- [ ] Revenue recognition method: over time by cost-to-cost percentage of completion (IFRS 15 or local equivalent) or another method.
-- [ ] Cost code structure: one company-wide standard or per-project codes, and how many levels.
+- [x] Revenue recognition method: over time by cost-to-cost percentage of completion (decided 2026-11-28).
+- [ ] Cost code structure: one company-wide standard or per-project codes, and how many levels. The core slice uses per-project, single-level codes; a company template is still open.
 
 ### Module and roles
 
-- [ ] Add `construction` (estimating, cost codes, change orders, progress billing, site diary, drawings; needs `projects`, `invoices` and `sales`), `subcontracting` (needs `construction`), `equipment` (needs `projects`) and `site_safety_quality` (needs `projects`) to `ModuleCatalog`, with route prefixes, dependencies, a "Construction" preset and `ModuleCatalogTest` coverage.
-- [ ] New roles in `security.yaml`: `ROLE_ESTIMATOR` (cost database, bills of quantities, tenders), `ROLE_SITE_MANAGER` (site diary, crew time, deliveries, verification of subcontractor claims on their projects), `ROLE_QUANTITY_SURVEYOR` (measurements, payment applications, change order pricing), `ROLE_HSE` (safety and quality records). Decide which ones `ROLE_ADMIN` inherits and how site managers are linked to projects (alongside `Project.manager`).
-- [ ] Classify every new route in `ApiAccessPolicyTest` and add functional tests per role.
-- [ ] Module settings: default retention percent, cost code template, margin warning threshold, document expiry warning days for subcontractor compliance.
+- [x] `construction` (contract, cost codes, cost report, change orders, progress billing, site diary; needs `projects` and `invoices`; route prefix `api_construction_`) and `subcontracting` (needs `construction`, plus `inventory` for suppliers; prefix `api_subcontracts_`) in `ModuleCatalog`, both off by default; the expense allocation route also needs `project_operations`. "Construction contractor" preset, and `ModuleCatalogTest` coverage including the default-off rule.
+- [ ] `equipment` and `site_safety_quality` modules (needs `projects`).
+- [x] `ROLE_QUANTITY_SURVEYOR` (contract, cost codes and allocation, cost report including aggregated labor cost, change orders, payment applications and retention, subcontracts and claim approval) and `ROLE_SITE_MANAGER` (site diary and claim verification on every project), both inherited by `ROLE_ADMIN`, assignable with `app:user:roles`, and restrictable per module. Project managers also run the site of their own projects (`SiteAccess`); a per-project site-manager assignment is still open.
+- [ ] `ROLE_ESTIMATOR` (cost database, bills of quantities, tenders) and `ROLE_HSE` (safety and quality records).
+- [x] Every new route classified in `ApiAccessPolicyTest` (new `QUANTITY_SURVEYOR_ROUTES` group; site routes are user routes with inline `SiteAccess` checks), with functional tests per role in `ConstructionFlowTest`.
+- [x] Module settings: `construction.default_retention_percent` (5) and `construction.margin_warning_percent` (5).
+- [ ] Module settings: cost code template, and how many days before expiry subcontractor compliance documents trigger a warning.
 
 ### Estimating and tendering
 
@@ -293,45 +298,56 @@ Status: planned, not started.
 
 ### Cost codes and project cost control
 
-- [ ] Cost codes (work breakdown structure) per project, created from a template or from the bill of quantities.
-- [ ] Cost code on time entries, expenses, purchase order lines, goods receipts, subcontract agreements and supplier invoices, with validation that the code belongs to the project.
-- [ ] Budget, committed (ordered or subcontracted, not yet invoiced), actual and forecast at completion per cost code, aggregated in the database like the time report.
-- [ ] Cost-to-complete entry per cost code with history, and warnings when the forecast margin falls below the module setting.
+- [x] Cost codes per project (code, name, original budget), created by hand; the contract must exist first and fixes their currency.
+- [ ] Creating cost codes from a template or from the bill of quantities.
+- [x] Cost codes on tasks (time is charged through its task; moving a task to another project clears the code), expenses, contract items and subcontract agreements, always validated to belong to the project (migration `Version20261128100000`).
+- [ ] Cost codes on purchase order lines, goods receipts and supplier invoices (purchase orders are not linked to projects yet).
+- [x] Budget (original plus approved change orders), committed (active subcontract value, or what was approved once it is closed), actual (approved time cost, approved expenses and approved subcontractor claims, in the contract currency) and forecast at completion per cost code. An unallocated row catches cost without a code. Time and expenses are summed in the database (`GET /api/construction/projects/{id}/cost-report`).
+- [x] Forecast to complete per cost code (uncommitted cost still to come, default the rest of the budget), recording who changed it last and when, with a margin warning against the module setting.
+- [ ] A full history of forecast changes.
 - [ ] Budget transfers between cost codes with approval and history.
 - [ ] Project cash flow forecast: planned billing against planned payments by month.
 - [ ] Extend the project financial report to cost codes; costs stay visible only to the roles that see them today.
-- [ ] Backend tests for commitment, actual and forecast aggregation on PostgreSQL.
+- [ ] Backend tests for commitment, actual and forecast aggregation on PostgreSQL (covered on SQLite in `ConstructionFlowTest`).
 
 ### Change orders
 
-- [ ] Variation register per project: number, description, origin (client instruction or contractor claim), priced lines like the bill of quantities, time impact in days, status (draft, submitted, approved, rejected, withdrawn).
-- [ ] Approval through `ApprovalRoute` and client sign-off stored in document management.
-- [ ] Approved variations update the contract value and the budget per cost code; pending ones are reported separately as risk.
+- [x] Change order register per project (CO-001…): title, description, origin, price change (may be negative), budget adjustment per cost code, time impact in days, client reference, status draft → submitted → approved/rejected, or withdrawn.
+- [ ] Priced lines like the bill of quantities on a change order.
+- [x] Four-eyes approval: the author cannot decide, and a rejection needs a reason.
+- [ ] Approval through `ApprovalRoute`, and the client's sign-off stored in document management.
+- [x] Approved change orders add a contract item (`CO-…`) and adjust the cost-code budgets, refusing approval when a budget would go negative. Submitted ones appear as pending variations in the cost report.
 - [ ] Change orders on subcontracts with the same workflow.
 - [ ] Change order PDF from the backend PDF service.
 
 ### Progress billing and retention
 
-- [ ] Payment application per period: percent complete or measured quantity per bill-of-quantities line and approved variation, cumulative to date, minus previously billed, materials on site.
-- [ ] Certification step: the certified amount per line (may differ from the claimed amount), certificate date and the certifying party; the invoice is issued from the certified amount.
-- [ ] Retention withheld per invoice at the contract percent, tracked as its own receivable, released in parts at practical completion and after the defects liability period.
+- [x] Payment applications per period (PA-001…): cumulative claims per contract item and approved variation (the UI converts a percent complete into an amount), starting from the last certified position. Only one application is open at a time, and submitting the first one locks the original items, budgets and retention.
+- [ ] Measured quantities per bill line, and materials on site.
+- [x] Certification: the certified amount per item (may differ from the claim), certificate reference, certifier and date. The certificate is invoiced as a draft invoice for its net amount: (certified − retention) − (previously certified − previous retention). That draft cannot be edited, and deleting it frees the certificate to be invoiced again.
+- [x] Retention withheld at the contract percent on the cumulative certified value; the amount held is tracked; releases after practical completion, in parts, are each invoiced as a draft. Deleting that draft puts the amount back on hold.
+- [ ] Retention as its own ledger receivable (see Accounting and reporting).
 - [ ] Advance payments and their recovery from later invoices.
 - [ ] Performance bonds, advance payment guarantees and retention bonds with amounts, issuers and expiry alerts.
-- [ ] Construction VAT handling (for example reverse charge) through tax codes, per the jurisdiction decision.
+- [x] Construction VAT through tax codes: the contract's certificate tax code (for example a 0% reverse-charge code under Settings → Jurisdiction) goes on certificate and retention invoices.
 - [ ] Payment application and certificate PDFs; totals always calculated on the server.
-- [ ] Integration tests for cumulative billing, certification differences, retention and advance recovery.
+- [x] Tests for cumulative billing, certification differences, net due, invoice link and release, and retention (`ConstructionFlowTest`, `ConstructionEntitiesTest`).
+- [ ] Tests for advance recovery (with the feature).
 
 ### Subcontractor management
 
-- [ ] Subcontract agreement on `Supplier`: scope, cost codes, contract value, retention percent, payment terms, start and end dates, status.
-- [ ] Subcontractor payment applications: claim, verification by the site manager, approval, payable bill and payment with retention withheld; they count as committed cost until invoiced.
+- [x] Subcontract agreements (SC-001…) with a supplier: title, scope, one cost code, value (cannot drop below what was approved), retention percent, and status active or closed.
+- [ ] Payment terms, start and end dates, and several cost codes per subcontract.
+- [x] Subcontractor claims, cumulative: recorded by a quantity surveyor, verified on site (site manager or project manager, verification queue), approved by a quantity surveyor who did not verify, with retention withheld and the net payable calculated. Only one claim is open at a time.
+- [ ] Creating the payable bill and payment from an approved claim (today they are recorded under Finance → Payables).
 - [ ] Compliance documents (insurance, licences, safety certificates) with expiry dates and reminders, reusing document management reviews; payment blocked while a required document is missing or expired, with an approved override.
 - [ ] Subcontractor performance rating per project (quality, schedule, safety).
 - [ ] Back-charges to subcontractors for defects or damage, deducted from their payments.
 
 ### Site operations
 
-- [ ] Daily site diary per project: weather, workforce on site by trade and company, equipment, deliveries, work done, delays, visitors and photos, locked after the day is signed off.
+- [x] Daily site diary per project (one entry per day, not in advance): weather, workforce by trade and company, equipment, deliveries, work done, delays and visitors, locked once signed off. Everyone can read it; site managers and the project manager write it.
+- [ ] Photos on diary entries.
 - [ ] Crew time entry: a foreman records hours for a crew per worker and cost code, creating pending time entries for the existing approval flow.
 - [ ] Sites as stock locations: goods receipt at a site linked to the purchase order and cost code, transfers between sites and warehouses.
 - [ ] RFIs: question, addressee, due date, answer, linked drawings, status and overdue reminders.
@@ -372,26 +388,39 @@ Status: planned, not started.
 ### Accounting and reporting
 
 - [ ] Ledger postings for retention receivable and payable, advance payments, and work-in-progress, skipped while `accounting` is off like the existing postings.
-- [ ] Revenue recognition over time (per the decision) with over- and under-billing reports per project.
+- [x] Revenue recognition by cost-to-cost percentage of completion with over- or under-billing per project (in the cost report).
+- [ ] Revenue recognition postings and a company-wide report.
 - [ ] Company reports: backlog (remaining contract value), margin by project and cost code, retention receivable and payable, cash flow forecast across projects, subcontractor commitments.
 - [ ] Payroll export for site workers: overtime, allowances, travel and per-diem rates from crew time.
 
 ### Frontend
 
 - [ ] Estimating screens: cost database, bill of quantities editor with build-up, tender view.
-- [ ] Project cost control view per cost code with drill-down to source records (time, expenses, purchase orders, subcontracts).
-- [ ] Change order, payment application, certification and retention screens; amounts as decimal strings, totals always from the API.
-- [ ] Subcontractor agreement and claim screens with compliance status.
-- [ ] Mobile-first site screens: site diary, crew time, deliveries, photos, punch list; offline support if decided.
+- [x] Construction panel on the project page (`ConstructionPanel.vue`): contract terms, cost codes and forecasts, contract items, cost report with revenue figures, and cost allocation of tasks and expenses.
+- [ ] Drill-down from a cost-code row to its source records.
+- [x] Change order, payment application, certification, certificate invoice and retention screens; amounts are decimal strings, and totals always come from the API.
+- [x] Subcontract and claim screens (quantity surveyors), and claim verification on the Site tab.
+- [ ] Compliance status on subcontract screens.
+- [x] Site diary screen (responsive layout).
+- [ ] Crew time, deliveries, photos and punch list on site screens, checked on a phone; offline support if decided.
 - [ ] Equipment, safety and quality, drawing register and Gantt screens, hidden when their modules are off.
-- [ ] Vitest coverage for formatting, quantity and percent input parsing, query building and form validation helpers.
+- [x] Vitest coverage for amount parsing and formatting, percent-complete conversion, claim payloads, workforce rows and role helpers (`src/lib/construction.test.ts`, `session.test.ts`).
 
 ### Verification
 
-- [ ] Backend tests (SQLite) and construction flows on PostgreSQL; `scripts/verify-migrations.sh` for every new migration.
+- [x] Backend tests (SQLite) and `scripts/verify-migrations.sh` for the new migration (with CHECK constraints for states and amounts).
+- [ ] Construction flows on PostgreSQL.
 - [ ] Calculation tests for estimates, progress billing and retention reviewed by a quantity surveyor or finance.
-- [ ] `npm run build` and `npm test`.
+- [x] `npm run build` and `npm test`.
 - [ ] Manual browser pass through the lifecycle: tender, estimate, won deal, project budget, purchase and subcontract, site diary and crew time, change order, payment application and certificate, retention release, handover; site screens also checked on a phone.
+
+### Known limits of the core slice
+
+- Amounts in other currencies than the contract's are counted in the cost report, not converted.
+- Purchase orders and supplier invoices are not yet charged to cost codes, so committed cost covers subcontracts only.
+- Approved subcontractor claims and certificate invoices create no ledger postings of their own beyond the ordinary invoice postings; retention is not yet a separate receivable or payable account.
+- A certificate below the previous one leaves a negative net due that is not invoiced; it has to be corrected with a credit note.
+- No PDFs yet for change orders, payment applications or certificates; the invoice PDF covers the billed amount.
 
 ### Later
 

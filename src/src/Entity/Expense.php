@@ -44,6 +44,11 @@ class Expense
     #[ORM\Column(length: 24)]
     private string $status = 'pending_approval';
 
+    /** Construction cost code the expense is charged to; always one of the expense's project. */
+    #[ORM\ManyToOne(targetEntity: CostCode::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    private ?CostCode $costCode = null;
+
     #[ORM\Column]
     private \DateTimeImmutable $createdAt;
 
@@ -83,6 +88,17 @@ class Expense
     public function getCurrency(): string { return $this->currency; }
     public function getExpenseDate(): \DateTimeImmutable { return $this->expenseDate; }
     public function getStatus(): string { return $this->status; }
+    public function getCostCode(): ?CostCode { return $this->costCode; }
+
+    public function allocateTo(?CostCode $costCode): static
+    {
+        if ($costCode !== null && $costCode->getProject()->getId() !== $this->project->getId()) {
+            throw new \InvalidArgumentException('The cost code belongs to another project.');
+        }
+        $this->costCode = $costCode;
+
+        return $this;
+    }
 
     public function decide(string $status): static
     {

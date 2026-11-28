@@ -25,6 +25,7 @@ use App\Service\InvoiceTaxService;
 use App\Service\JurisdictionGate;
 use App\Service\InvoicePdfService;
 use App\Service\FinancePostingService;
+use App\Service\Construction\ConstructionInvoiceLinks;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -54,6 +55,7 @@ final class InvoiceController extends AbstractController
 		private readonly DocumentNumbering $numbering,
 		private readonly JurisdictionGate $gate,
 		private readonly InvoiceSettlement $settlement,
+		private readonly ConstructionInvoiceLinks $constructionLinks,
 	) {
 	}
 
@@ -251,6 +253,10 @@ final class InvoiceController extends AbstractController
 		if ($invoice->getStatus() !== 'draft' || $invoice->getSalesOrder() !== null) {
 			return $this->json(['error' => 'Only draft invoices can be edited.'], JsonResponse::HTTP_CONFLICT);
 		}
+		$refusal = $this->constructionLinks->editRefusal($invoice);
+		if ($refusal !== null) {
+			return $this->json(['error' => $refusal], JsonResponse::HTTP_CONFLICT);
+		}
 		$error = $this->applyInput($invoice, $input);
 		if ($error !== null) {
 			return $this->json(['error' => $error], JsonResponse::HTTP_BAD_REQUEST);
@@ -345,6 +351,7 @@ final class InvoiceController extends AbstractController
 		foreach ($this->timeEntryRepository->findBy(['invoice' => $invoice]) as $entry) {
 			$entry->setInvoice(null);
 		}
+		$this->constructionLinks->releaseDraft($invoice);
 		$this->entityManager->remove($invoice);
 		$this->entityManager->flush();
 

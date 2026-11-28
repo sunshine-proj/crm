@@ -12,7 +12,12 @@ namespace App\Service\Module;
  */
 final class ModuleCatalog
 {
-    /** @var array<string, array{label: string, description: string, requires: list<string>, route_prefixes: list<string>}> */
+    /**
+     * Modules switch on by default unless `default_enabled` is false: modules added after an installation went live
+     * (construction, subcontracting) stay off until an administrator turns them on.
+     *
+     * @var array<string, array{label: string, description: string, requires: list<string>, route_prefixes: list<string>, default_enabled?: bool}>
+     */
     public const MODULES = [
         'clients' => [
             'label' => 'Clients', 'description' => 'Client records, contacts and the client activity timeline.',
@@ -66,6 +71,14 @@ final class ModuleCatalog
             'label' => 'Document management', 'description' => 'Document registry, approval routes, acknowledgements and records management.',
             'requires' => ['organization_structure'], 'route_prefixes' => ['api_dms_'],
         ],
+        'construction' => [
+            'label' => 'Construction', 'description' => 'Construction contracts and cost codes, cost control and forecast, change orders, progress billing with retention, and the site diary.',
+            'requires' => ['projects', 'invoices'], 'route_prefixes' => ['api_construction_'], 'default_enabled' => false,
+        ],
+        'subcontracting' => [
+            'label' => 'Subcontracting', 'description' => 'Subcontract agreements with suppliers, committed cost, and subcontractor claims with site verification, approval and retention.',
+            'requires' => ['construction', 'inventory'], 'route_prefixes' => ['api_subcontracts_'], 'default_enabled' => false,
+        ],
     ];
 
     /** Route-name prefixes that are always available. */
@@ -82,10 +95,11 @@ final class ModuleCatalog
         'api_invoices_from_milestone' => ['projects'],
         'api_invoices_create' => ['projects'],
         'api_sales_orders_invoice' => ['invoices'],
+        'api_construction_allocations_expense' => ['project_operations'],
     ];
 
     /** Roles an administrator may restrict a module to (administrators always see enabled modules). */
-    public const RESTRICTABLE_ROLES = ['ROLE_FINANCE', 'ROLE_INVENTORY', 'ROLE_DMS_ADMIN'];
+    public const RESTRICTABLE_ROLES = ['ROLE_FINANCE', 'ROLE_INVENTORY', 'ROLE_DMS_ADMIN', 'ROLE_QUANTITY_SURVEYOR', 'ROLE_SITE_MANAGER'];
 
     /**
      * Per-module settings with their type, range and default (today's behavior).
@@ -100,11 +114,20 @@ final class ModuleCatalog
         'project_operations' => [
             'budget_warning_percent' => ['label' => 'Warn when approved cost reaches this share of the budget (%)', 'type' => 'int', 'min' => 1, 'max' => 100, 'default' => 80],
         ],
+        'construction' => [
+            'default_retention_percent' => ['label' => 'Retention on new client contracts (%)', 'type' => 'int', 'min' => 0, 'max' => 20, 'default' => 5],
+            'margin_warning_percent' => ['label' => 'Warn when the forecast margin falls below this share of the contract value (%)', 'type' => 'int', 'min' => 0, 'max' => 100, 'default' => 5],
+        ],
     ];
 
     public static function exists(string $key): bool
     {
         return isset(self::MODULES[$key]);
+    }
+
+    public static function defaultEnabled(string $key): bool
+    {
+        return self::MODULES[$key]['default_enabled'] ?? true;
     }
 
     /** @return list<string> */

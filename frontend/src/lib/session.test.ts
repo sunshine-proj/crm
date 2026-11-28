@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAdminToken, isDmsAdminToken, isFinanceToken, isInventoryToken, rolesFromToken } from "./session";
+import { isAdminToken, isDmsAdminToken, isFinanceToken, isInventoryToken, isQuantitySurveyorToken, isSiteManagerToken, rolesFromToken } from "./session";
 
 function tokenWith(claims: unknown): string {
   const encode = (value: unknown) => btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -39,5 +39,15 @@ describe("session roles", () => {
     expect(isDmsAdminToken(tokenWith({ roles: ["ROLE_ADMIN"] }))).toBe(true);
     expect(isDmsAdminToken(tokenWith({ roles: ["ROLE_FINANCE"] }))).toBe(false);
     expect(isDmsAdminToken(null)).toBe(false);
+  });
+  it("keeps the construction roles separate from each other and from finance", () => {
+    expect(isQuantitySurveyorToken(tokenWith({ roles: ["ROLE_QUANTITY_SURVEYOR"] }))).toBe(true);
+    expect(isQuantitySurveyorToken(tokenWith({ roles: ["ROLE_ADMIN"] }))).toBe(true);
+    expect(isQuantitySurveyorToken(tokenWith({ roles: ["ROLE_FINANCE"] }))).toBe(false);
+    expect(isQuantitySurveyorToken(tokenWith({ roles: ["ROLE_SITE_MANAGER"] }))).toBe(false);
+    expect(isSiteManagerToken(tokenWith({ roles: ["ROLE_SITE_MANAGER"] }))).toBe(true);
+    expect(isSiteManagerToken(tokenWith({ roles: ["ROLE_ADMIN"] }))).toBe(true);
+    expect(isSiteManagerToken(tokenWith({ roles: ["ROLE_QUANTITY_SURVEYOR"] }))).toBe(false);
+    expect(isSiteManagerToken(null)).toBe(false);
   });
 });

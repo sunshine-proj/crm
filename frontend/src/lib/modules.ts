@@ -5,7 +5,7 @@ import { apiRequest } from "./api";
 
 export type ModuleKey =
   | "clients" | "news" | "sales_pipeline" | "projects" | "time_tracking" | "project_operations" | "sales" | "inventory"
-  | "invoices" | "accounting" | "bank" | "organization_structure" | "document_management";
+  | "invoices" | "accounting" | "bank" | "organization_structure" | "document_management" | "construction" | "subcontracting";
 
 export type SettingDefinition = { label: string; type: "int" | "bool"; min?: number; max?: number; default: number | boolean };
 
@@ -58,7 +58,10 @@ export const detailRouteModules: Record<string, ModuleKey | null> = {
   timeReport: "time_tracking",
 };
 
-export const roleLabels: Record<string, string> = { ROLE_FINANCE: "Finance", ROLE_INVENTORY: "Inventory", ROLE_DMS_ADMIN: "Registry clerk" };
+export const roleLabels: Record<string, string> = {
+  ROLE_FINANCE: "Finance", ROLE_INVENTORY: "Inventory", ROLE_DMS_ADMIN: "Registry clerk",
+  ROLE_QUANTITY_SURVEYOR: "Quantity surveyor", ROLE_SITE_MANAGER: "Site manager",
+};
 
 /** Loaded module states; null until loaded (or when loading failed), in which case nothing is hidden. */
 export const moduleStates = ref<ModuleState[] | null>(null);
