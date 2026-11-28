@@ -135,3 +135,266 @@ Status: first implementation on 2026-11-16. Verified with PHPUnit (full SQLite s
 ### Follow-up phase: several organizations in one installation
 
 Out of scope here and a prerequisite for hosting many customers on shared infrastructure: an organization (tenant) entity, a tenant key on every business table, tenant-scoped queries and uniqueness rules, per-tenant numbering sequences, file storage and backups, tenant-aware users and JWTs, cross-tenant isolation tests, and per-tenant module configuration built on this phase.
+
+## Phase 10: Lending
+
+Goal: a company that issues loans can run the full loan lifecycle in the system: product setup, application and credit decision, contract and disbursement, daily servicing, repayments, collections, accounting and regulatory reporting. Builds on clients, approvals (`ApprovalRoute`), document management, bank statement imports, accounting and the Phase 9 module catalog.
+
+Status: planned, not started.
+
+### Decisions to make before implementation
+
+- [ ] Borrower types: consumer loans, business loans, or both. Consumer lending adds APRC disclosure, withdrawal rights, affordability rules and fee caps.
+- [ ] Jurisdiction(s): interest and total-cost caps, regulatory reports, credit register or bureau, e-signature and identity-verification providers.
+- [ ] Accounting standard: IFRS 9 (expected credit loss, effective interest) or local GAAP provisioning rules.
+- [ ] Expected portfolio size and payment volume, which decide how the daily accrual and delinquency jobs are run and indexed.
+- [ ] Whether an existing core lending system or credit bureau is integrated instead of replaced.
+- [ ] Loan products in the first release (for example annuity consumer loan and business term loan) and which methods wait for later.
+- [ ] Payment allocation order and rounding rules, confirmed by the company's finance and legal staff.
+
+### Module and roles
+
+- [ ] Add `lending` (products, applications, loans, servicing; needs `clients`, `bank` and `accounting`) and `lending_collections` (needs `lending`) to `ModuleCatalog`, with route prefixes, dependencies, presets and `ModuleCatalogTest` coverage.
+- [ ] New roles in `security.yaml`: `ROLE_LOAN_OFFICER` (applications, borrower data), `ROLE_UNDERWRITER` (credit decisions within a limit), `ROLE_DISBURSEMENT_APPROVER` (releases payments), `ROLE_COLLECTOR` (delinquent loans). Decide which ones `ROLE_ADMIN` inherits; underwriting and disbursement must stay with separate people.
+- [ ] Classify every new route in `ApiAccessPolicyTest` and add functional tests per role.
+- [ ] Module settings: default grace days before a payment counts as late, reminder schedule, penalty rate, approval limits per role.
+
+### Loan products and calculation engine
+
+- [ ] `LoanProduct`: currency, amount and term range, rate type (fixed, or variable as index plus margin), day-count convention (ACT/365, ACT/360, 30/360), repayment frequency, repayment method, grace period, fee definitions (origination, servicing, late payment, early repayment), and active/inactive state with history.
+- [ ] Repayment methods: annuity, equal principal, bullet, interest-only followed by amortization, and balloon payment.
+- [ ] Schedule calculator working in integer minor units with explicit rounding and the last-instalment correction; no binary floats.
+- [ ] APRC and effective interest rate calculation (iterative solver on the cash-flow schedule, with a documented precision).
+- [ ] Schedule regeneration after partial prepayment (shorter term or lower instalment), rate change, payment holiday and restructuring.
+- [ ] Interest rate indexes with dated values for variable-rate loans.
+- [ ] Unit tests against reference schedules and APRC examples that finance has signed off, including leap years, month-end dates and short first periods.
+
+### Origination
+
+- [ ] `LoanApplication` linked to `Client`: requested product, amount and term, purpose, status (draft, submitted, in review, approved, rejected, withdrawn, expired), assigned loan officer.
+- [ ] Borrower data for individuals (identity document, income, expenses, existing debts) and companies (registration, financial statements, beneficial owners, directors).
+- [ ] KYC/AML checks: identity verification, PEP and sanctions screening with results stored, customer risk rating, periodic re-screening.
+- [ ] Creditworthiness assessment: affordability (debt-to-income, disposable income), credit bureau query and stored response, internal scorecard with a versioned score and reasons.
+- [ ] Collateral and guarantors: collateral types, valuation and date, loan-to-value, guarantor as a linked client with their own checks.
+- [ ] Underwriting through `ApprovalRoute` with approval limits by amount and role, four-eyes above a threshold, recorded decision reasons and conditions, and a rejection reason given to the applicant.
+- [ ] Application documents stored in document management with the required-document checklist per product.
+- [ ] Offer with an expiry date, generated from the approved terms.
+
+### Contract and disbursement
+
+- [ ] Pre-contract information (SECCI-style for consumer loans) and the loan contract generated by the backend PDF service and stored in document management.
+- [ ] E-signature integration, or upload of the signed contract with a signature date.
+- [ ] Withdrawal period for consumer loans, with the cancellation flow and the interest due.
+- [ ] Disbursement order with maker-checker: one user prepares, a `ROLE_DISBURSEMENT_APPROVER` releases; payment file export (for example SEPA credit transfer) and confirmation from the bank statement import.
+- [ ] Partial and tranche disbursements.
+- [ ] Loan activation creates the repayment schedule and the opening ledger postings.
+
+### Loan servicing
+
+- [ ] `Loan` with current status (active, overdue, restructured, defaulted, terminated, written off, repaid) and an append-only `LoanTransaction` log: disbursement, interest accrual, fee, penalty, payment, allocation, reversal, write-off. Balances come from the log; no in-place edits.
+- [ ] Daily accrual console command (`app:lending:accrue`), idempotent per loan and date, with catch-up for missed days.
+- [ ] Payment allocation waterfall (configurable per product, default fees, penalty, interest, principal) and overpayment handling.
+- [ ] Incoming payment matching: extend `BankStatementImport` to match by loan reference, with a queue for unmatched lines.
+- [ ] SEPA Direct Debit mandates and collection files (if chosen).
+- [ ] Backdated payments and reversals trigger recalculation of accruals, penalties and allocations from the value date.
+- [ ] Early and partial repayment: payoff quote valid until a date, early repayment fee with statutory caps.
+- [ ] Rate changes on variable loans, with borrower notice and a new schedule.
+- [ ] Restructuring: payment holiday, term extension, capitalization of arrears, with approval and a new contract annex.
+- [ ] Borrower statements, balance confirmations and the loan account history in the record history view.
+- [ ] Integration tests for accrual, allocation, backdating, prepayment and restructuring on PostgreSQL.
+
+### Collections
+
+- [ ] Days-past-due calculation and buckets (1-30, 31-60, 61-90, 90+), updated by a daily job.
+- [ ] Reminder sequence per bucket (email, SMS, letter) through notifications and the PDF service, with contact-frequency and contact-hour limits.
+- [ ] Collector work queues, assignment, promise-to-pay tracking and a contact log on the `Activity` timeline.
+- [ ] Penalty interest with statutory caps.
+- [ ] Default and termination of the contract, demand letter, write-off with approval, transfer or sale to a debt collector.
+- [ ] Collection tests for bucket changes, reminder limits and penalty caps.
+
+### Accounting and risk
+
+- [ ] Ledger accounts and automatic postings for disbursement, accrued interest, fees, repayments, penalties, provisions and write-offs, skipped while `accounting` is off like the existing postings.
+- [ ] Interest income recognition using the effective interest rate (if IFRS 9 is chosen) and suspended interest on non-performing loans.
+- [ ] Credit loss provisioning: stage 1/2/3 classification rules, provision calculation, monthly run with postings and history.
+- [ ] Portfolio reports: outstanding portfolio, portfolio at risk (PAR30, PAR90), non-performing loan ratio, vintage and roll-rate analysis, concentration by client and sector, interest income forecast; CSV export with the same formula-injection protection and audit logging as the time report.
+
+### Compliance and reporting
+
+- [ ] Interest-rate and total-cost-of-credit caps per jurisdiction, validated on product setup and on every offer.
+- [ ] Credit register or bureau reporting export.
+- [ ] Regulatory reports required by the supervisor in the chosen jurisdiction.
+- [ ] AML transaction monitoring rules and a suspicious-activity case log.
+- [ ] Complaints register with deadlines.
+- [ ] GDPR: retention periods for applications and loans (reuse document disposal), data subject access export, recorded lawful basis for bureau checks.
+
+### Security
+
+- [ ] Multi-factor authentication, at least for underwriting, disbursement and administration roles.
+- [ ] Field-level encryption for national identity numbers and bank account details; masked display by default.
+- [ ] Audit log entries when borrower personal or financial data is viewed, not only when it changes.
+- [ ] Segregation-of-duties checks: the same user cannot create and approve an application, or prepare and release a disbursement.
+
+### Frontend
+
+- [ ] Lending section: products, applications (list, editor, review screen), loans (list with status and days-past-due filters, loan detail with schedule, transactions, collateral, documents and timeline).
+- [ ] Payoff quote, prepayment, restructuring and disbursement approval dialogs; amounts handled as decimal strings, totals always from the API.
+- [ ] Collections workspace with queues and the contact log.
+- [ ] Portfolio dashboard tiles and reports, hidden when the modules are off.
+- [ ] Vitest coverage for formatting, query building and form validation helpers.
+
+### Verification
+
+- [ ] Backend tests (SQLite) and lending flows on PostgreSQL; `scripts/verify-migrations.sh` for every new migration.
+- [ ] Reference calculation tests reviewed by finance.
+- [ ] `npm run build` and `npm test`.
+- [ ] Manual browser pass through the whole lifecycle: product, application, approval, contract, disbursement, payments, overdue, collection, payoff.
+
+### Later
+
+- Borrower self-service portal: schedule, balance, payments, documents, online application.
+- Automated decisioning for small loans within approved scorecard limits.
+- Loan syndication, credit lines and revolving credit.
+
+## Phase 11: Construction
+
+Goal: a building company can run its projects in the system from tender to handover: estimating and bills of quantities, cost control by cost code, change orders, progress billing with retention, subcontractors, site operations, equipment, health and safety, quality, drawings and planning. Builds on clients and deals, projects, milestones, tasks and task dependencies, time tracking, project operations (expenses, profitability), sales and inventory (suppliers, purchase orders, goods receipts), invoices, accounting, document management and the Phase 9 module catalog.
+
+Status: planned, not started.
+
+### Decisions to make before implementation
+
+- [ ] Company type: general contractor, specialist subcontractor, developer, or a mix. A general contractor needs subcontractor management most; a subcontractor needs estimating and progress billing; a developer also needs property units and sales.
+- [ ] Country and contract forms (FIDIC or national standards): retention customs, certification process, construction VAT rules (for example domestic reverse charge).
+- [ ] Number of concurrent projects and the split between own crews and subcontracted work.
+- [ ] Whether site staff need offline mobile use, which shapes the frontend architecture before site features are built.
+- [ ] Existing tools to import from or integrate with: Excel bills of quantities, MS Project or Primavera schedules, payroll system.
+- [ ] Revenue recognition method: over time by cost-to-cost percentage of completion (IFRS 15 or local equivalent) or another method.
+- [ ] Cost code structure: one company-wide standard or per-project codes, and how many levels.
+
+### Module and roles
+
+- [ ] Add `construction` (estimating, cost codes, change orders, progress billing, site diary, drawings; needs `projects`, `invoices` and `sales`), `subcontracting` (needs `construction`), `equipment` (needs `projects`) and `site_safety_quality` (needs `projects`) to `ModuleCatalog`, with route prefixes, dependencies, a "Construction" preset and `ModuleCatalogTest` coverage.
+- [ ] New roles in `security.yaml`: `ROLE_ESTIMATOR` (cost database, bills of quantities, tenders), `ROLE_SITE_MANAGER` (site diary, crew time, deliveries, verification of subcontractor claims on their projects), `ROLE_QUANTITY_SURVEYOR` (measurements, payment applications, change order pricing), `ROLE_HSE` (safety and quality records). Decide which ones `ROLE_ADMIN` inherits and how site managers are linked to projects (alongside `Project.manager`).
+- [ ] Classify every new route in `ApiAccessPolicyTest` and add functional tests per role.
+- [ ] Module settings: default retention percent, cost code template, margin warning threshold, document expiry warning days for subcontractor compliance.
+
+### Estimating and tendering
+
+- [ ] Cost database: materials, labour rates, equipment rates and subcontract rates with unit, unit price, wastage factor, price date and history; prices from `Product` and supplier records where they exist.
+- [ ] Bill of quantities: hierarchy of sections and items with quantity, unit, rate and amount, in integer minor units with explicit rounding.
+- [ ] Resource build-up per item (materials, labour hours, equipment time, subcontract) and rate calculation from it.
+- [ ] Markups: overheads, profit, contingency and risk allowances, per section or for the whole estimate.
+- [ ] Estimate versions and comparison between versions.
+- [ ] Import and export of bills of quantities from Excel/CSV, with formula-injection protection on export.
+- [ ] Tender tracking on `Deal`: submission deadline, bid bond, submitted price, result and reason for loss.
+- [ ] Converting a won tender into the project contract value and budget per cost code without retyping.
+- [ ] Unit tests for build-up, markup and rounding calculations.
+
+### Cost codes and project cost control
+
+- [ ] Cost codes (work breakdown structure) per project, created from a template or from the bill of quantities.
+- [ ] Cost code on time entries, expenses, purchase order lines, goods receipts, subcontract agreements and supplier invoices, with validation that the code belongs to the project.
+- [ ] Budget, committed (ordered or subcontracted, not yet invoiced), actual and forecast at completion per cost code, aggregated in the database like the time report.
+- [ ] Cost-to-complete entry per cost code with history, and warnings when the forecast margin falls below the module setting.
+- [ ] Budget transfers between cost codes with approval and history.
+- [ ] Project cash flow forecast: planned billing against planned payments by month.
+- [ ] Extend the project financial report to cost codes; costs stay visible only to the roles that see them today.
+- [ ] Backend tests for commitment, actual and forecast aggregation on PostgreSQL.
+
+### Change orders
+
+- [ ] Variation register per project: number, description, origin (client instruction or contractor claim), priced lines like the bill of quantities, time impact in days, status (draft, submitted, approved, rejected, withdrawn).
+- [ ] Approval through `ApprovalRoute` and client sign-off stored in document management.
+- [ ] Approved variations update the contract value and the budget per cost code; pending ones are reported separately as risk.
+- [ ] Change orders on subcontracts with the same workflow.
+- [ ] Change order PDF from the backend PDF service.
+
+### Progress billing and retention
+
+- [ ] Payment application per period: percent complete or measured quantity per bill-of-quantities line and approved variation, cumulative to date, minus previously billed, materials on site.
+- [ ] Certification step: the certified amount per line (may differ from the claimed amount), certificate date and the certifying party; the invoice is issued from the certified amount.
+- [ ] Retention withheld per invoice at the contract percent, tracked as its own receivable, released in parts at practical completion and after the defects liability period.
+- [ ] Advance payments and their recovery from later invoices.
+- [ ] Performance bonds, advance payment guarantees and retention bonds with amounts, issuers and expiry alerts.
+- [ ] Construction VAT handling (for example reverse charge) through tax codes, per the jurisdiction decision.
+- [ ] Payment application and certificate PDFs; totals always calculated on the server.
+- [ ] Integration tests for cumulative billing, certification differences, retention and advance recovery.
+
+### Subcontractor management
+
+- [ ] Subcontract agreement on `Supplier`: scope, cost codes, contract value, retention percent, payment terms, start and end dates, status.
+- [ ] Subcontractor payment applications: claim, verification by the site manager, approval, payable bill and payment with retention withheld; they count as committed cost until invoiced.
+- [ ] Compliance documents (insurance, licences, safety certificates) with expiry dates and reminders, reusing document management reviews; payment blocked while a required document is missing or expired, with an approved override.
+- [ ] Subcontractor performance rating per project (quality, schedule, safety).
+- [ ] Back-charges to subcontractors for defects or damage, deducted from their payments.
+
+### Site operations
+
+- [ ] Daily site diary per project: weather, workforce on site by trade and company, equipment, deliveries, work done, delays, visitors and photos, locked after the day is signed off.
+- [ ] Crew time entry: a foreman records hours for a crew per worker and cost code, creating pending time entries for the existing approval flow.
+- [ ] Sites as stock locations: goods receipt at a site linked to the purchase order and cost code, transfers between sites and warehouses.
+- [ ] RFIs: question, addressee, due date, answer, linked drawings, status and overdue reminders.
+- [ ] Submittals: shop drawings and material samples for approval with revision and status.
+- [ ] Photo uploads from phones with location and date, stored through the existing file storage and virus scanning.
+
+### Equipment and plant
+
+- [ ] Equipment register: owned and hired equipment, current project or location, hours meter, maintenance schedule and inspection certificates with expiry reminders.
+- [ ] Equipment usage logging and charge-out to project cost codes at internal rates.
+- [ ] Hired equipment with supplier, hire rate, on-hire and off-hire dates and reminders before the hire continues unnoticed.
+- [ ] Fuel and repair costs per machine.
+
+### Health, safety and quality
+
+- [ ] Worker inductions per site, toolbox talks with attendance, permits to work.
+- [ ] Incident and near-miss reports with investigation, corrective actions and deadlines.
+- [ ] Safety and quality inspection checklists per work stage from templates, with photos and signatures.
+- [ ] Punch lists (snag lists): defect, location or drawing pin, photos, responsible subcontractor, due date and closing evidence.
+- [ ] Defects liability period per project and warranty claims after handover.
+- [ ] Reports: open incidents, overdue actions, open defects per subcontractor.
+
+### Documents and drawings
+
+- [ ] Drawing register on document management: drawing number, discipline, revision, status (preliminary, for construction, as-built), with only the current revision shown by default on site.
+- [ ] Transmittals: which revision went to whom and when, with acknowledgement (reusing acknowledgement requests).
+- [ ] Building permits and authority inspections with deadlines and reminders.
+- [ ] Handover package: as-built drawings, operation manuals, warranties and certificates, exported as one bundle.
+
+### Planning
+
+- [ ] Schedule with a baseline: planned against actual dates on tasks and milestones, building on task dependencies and the timetable.
+- [ ] Gantt view with dependencies and the critical path.
+- [ ] Resource planning for crews, trades and equipment across projects, extending the weekly workload view.
+- [ ] Look-ahead plan (2-6 weeks) for site meetings.
+- [ ] Delay register with causes and evidence for extension-of-time claims, linked to change orders.
+
+### Accounting and reporting
+
+- [ ] Ledger postings for retention receivable and payable, advance payments, and work-in-progress, skipped while `accounting` is off like the existing postings.
+- [ ] Revenue recognition over time (per the decision) with over- and under-billing reports per project.
+- [ ] Company reports: backlog (remaining contract value), margin by project and cost code, retention receivable and payable, cash flow forecast across projects, subcontractor commitments.
+- [ ] Payroll export for site workers: overtime, allowances, travel and per-diem rates from crew time.
+
+### Frontend
+
+- [ ] Estimating screens: cost database, bill of quantities editor with build-up, tender view.
+- [ ] Project cost control view per cost code with drill-down to source records (time, expenses, purchase orders, subcontracts).
+- [ ] Change order, payment application, certification and retention screens; amounts as decimal strings, totals always from the API.
+- [ ] Subcontractor agreement and claim screens with compliance status.
+- [ ] Mobile-first site screens: site diary, crew time, deliveries, photos, punch list; offline support if decided.
+- [ ] Equipment, safety and quality, drawing register and Gantt screens, hidden when their modules are off.
+- [ ] Vitest coverage for formatting, quantity and percent input parsing, query building and form validation helpers.
+
+### Verification
+
+- [ ] Backend tests (SQLite) and construction flows on PostgreSQL; `scripts/verify-migrations.sh` for every new migration.
+- [ ] Calculation tests for estimates, progress billing and retention reviewed by a quantity surveyor or finance.
+- [ ] `npm run build` and `npm test`.
+- [ ] Manual browser pass through the lifecycle: tender, estimate, won deal, project budget, purchase and subcontract, site diary and crew time, change order, payment application and certificate, retention release, handover; site screens also checked on a phone.
+
+### Later
+
+- Client and subcontractor portals: payment applications, RFIs, drawings and punch lists shared outside the company.
+- BIM model viewing and quantity take-off from models.
+- Property development: units, reservations, sales contracts and buyer payment plans.
