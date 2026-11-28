@@ -36,7 +36,7 @@ class JournalEntry
     #[ORM\Column(length: 255)]
     private string $description;
 
-    #[ORM\Column(length: 24)]
+    #[ORM\Column(length: 40)]
     private string $sourceType;
 
     #[ORM\Column(nullable: true)]
@@ -51,6 +51,10 @@ class JournalEntry
 
     public function __construct(FiscalPeriod $period, \DateTimeImmutable $entryDate, string $currency, string $description, string $sourceType = 'manual', ?int $sourceId = null)
     {
+        // SQLite ignores the column length that PostgreSQL enforces; refuse the same way on both.
+        if (strlen($sourceType) > 40) {
+            throw new \LengthException(sprintf('Journal source type "%s" is longer than 40 characters.', $sourceType));
+        }
         $this->period = $period;
         $this->entryDate = $entryDate;
         $this->currency = $currency;

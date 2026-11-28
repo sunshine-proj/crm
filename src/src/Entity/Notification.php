@@ -53,6 +53,10 @@ class Notification
 
     public function __construct(User $user, string $kind, string $subjectType, int $subjectId, ?int $projectId, string $message, string $dedupeKey)
     {
+        // The columns are short; SQLite would accept longer values that PostgreSQL rejects, so fail the same everywhere.
+        if (strlen($kind) > 16 || strlen($subjectType) > 16 || strlen($dedupeKey) > 120) {
+            throw new \LengthException(sprintf('Notification kind and subject type have at most 16 characters, the dedupe key 120 ("%s", "%s").', $kind, $subjectType));
+        }
         $this->user = $user;
         $this->kind = $kind;
         $this->subjectType = $subjectType;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { amountForPercent, amountTone, claimLines, complianceText, crewRows, daysUntil, hoursToMinutes, formatAmount, parseAmount, percentOfItem, subtractAmounts, sumAmounts, workforcePayload } from "./construction";
+import { amountForPercent, amountTone, bondExpiryText, parseQuantity, pricedLineAmount, pricedLinesPayload, templateLines, claimLines, complianceText, crewRows, daysUntil, hoursToMinutes, formatAmount, parseAmount, percentOfItem, subtractAmounts, sumAmounts, workforcePayload } from "./construction";
 
 describe("construction amounts", () => {
   it("parses decimal strings into minor units", () => {
@@ -98,5 +98,44 @@ describe("crew sheet rows", () => {
     expect(crewRows([{ user_id: "", hours: "8", task_id: "" }])).toBe("Choose the worker for each row.");
     expect(crewRows([{ user_id: "3", hours: "x", task_id: "" }])).toBe("Hours are like 8, 7.5 or 7:30, up to 24.");
     expect(crewRows([])).toBe("Add at least one worker.");
+  });
+});
+
+describe("contract bonds and cost code templates", () => {
+  it("warns about held bonds near or past expiry only", () => {
+    expect(bondExpiryText({ status: "held", expires_on: "2026-12-31" }, "2026-11-28")).toEqual({ text: "Expires in 33 days", warn: false });
+    expect(bondExpiryText({ status: "held", expires_on: "2026-12-10" }, "2026-11-28")).toEqual({ text: "Expires in 12 days", warn: true });
+    expect(bondExpiryText({ status: "held", expires_on: "2026-11-29" }, "2026-11-28")).toEqual({ text: "Expires in 1 day", warn: true });
+    expect(bondExpiryText({ status: "held", expires_on: "2026-11-28" }, "2026-11-28")).toEqual({ text: "Expires today", warn: true });
+    expect(bondExpiryText({ status: "held", expires_on: "2026-11-27" }, "2026-11-28")).toEqual({ text: "Expired 1 day ago", warn: true });
+    expect(bondExpiryText({ status: "returned", expires_on: "2026-11-01" }, "2026-11-28")).toEqual({ text: "", warn: false });
+  });
+
+  it("keeps only code and name when saving cost codes as a template", () => {
+    expect(templateLines([{ code: "01", name: "Groundworks", budget: "10.00" } as never])).toEqual([{ code: "01", name: "Groundworks" }]);
+  });
+});
+
+describe("priced change order lines", () => {
+  it("parses positive quantities in thousandths", () => {
+    expect(parseQuantity("12.5")).toBe(12500);
+    expect(parseQuantity("3.333")).toBe(3333);
+    expect(parseQuantity("0")).toBeNull();
+    expect(parseQuantity("1.2345")).toBeNull();
+    expect(parseQuantity("-1")).toBeNull();
+  });
+
+  it("previews quantity × rate rounded half up on the magnitude, like the API", () => {
+    expect(pricedLineAmount("12.5", "180.00")).toBe("2250.00");
+    expect(pricedLineAmount("3.333", "-15.50")).toBe("-51.66");
+    expect(pricedLineAmount("0.005", "1.00")).toBe("0.01");
+    expect(pricedLineAmount("1000", "9999999.99")).toBe("9999999990.00");
+    expect(pricedLineAmount("999999999.999", "9999999999.99")).toBeNull();
+    expect(pricedLineAmount("x", "1.00")).toBeNull();
+  });
+
+  it("builds the payload or names the first invalid row", () => {
+    expect(pricedLinesPayload([{ description: " Footing ", unit: "m3", quantity: "2", rate: "10" }])).toEqual([{ description: "Footing", unit: "m3", quantity: "2", rate: "10" }]);
+    expect(pricedLinesPayload([{ description: "A", unit: "m", quantity: "1", rate: "1" }, { description: "B", unit: "", quantity: "1", rate: "1" }])).toMatch(/^Priced line 2 /);
   });
 });

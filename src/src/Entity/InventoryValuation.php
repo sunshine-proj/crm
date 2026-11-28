@@ -24,8 +24,10 @@ class InventoryValuation
     public const SUPPLIER_RETURN = 'supplier_return';
     public const ADJUSTMENT = 'adjustment';
     public const OPENING = 'opening';
+    /** Value moved between warehouses with the stock; both sides are the inventory account, so nothing is posted. */
+    public const TRANSFER = 'transfer';
 
-    public const KINDS = [self::RECEIPT, self::DISPATCH, self::CUSTOMER_RETURN, self::SUPPLIER_RETURN, self::ADJUSTMENT, self::OPENING];
+    public const KINDS = [self::RECEIPT, self::DISPATCH, self::CUSTOMER_RETURN, self::SUPPLIER_RETURN, self::ADJUSTMENT, self::OPENING, self::TRANSFER];
 
     #[ORM\Id]
     #[ORM\GeneratedValue]

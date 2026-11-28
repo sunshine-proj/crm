@@ -34,6 +34,16 @@ class ContractItem
     #[ORM\Column(type: Types::BIGINT)]
     private int $amountMinor;
 
+    /** Measured item: unit, quantity (thousandths) and rate; amount = quantity × rate. Null for lump sums. */
+    #[ORM\Column(length: 16, nullable: true)]
+    private ?string $unit = null;
+
+    #[ORM\Column(type: Types::BIGINT, nullable: true)]
+    private ?int $quantityMilli = null;
+
+    #[ORM\Column(type: Types::BIGINT, nullable: true)]
+    private ?int $rateMinor = null;
+
     #[ORM\ManyToOne(targetEntity: CostCode::class)]
     #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
     private ?CostCode $costCode;
@@ -69,6 +79,29 @@ class ContractItem
     public function getCostCode(): ?CostCode { return $this->costCode; }
     public function getChangeOrder(): ?ChangeOrder { return $this->changeOrder; }
     public function isVariation(): bool { return $this->changeOrder !== null; }
+    public function getUnit(): ?string { return $this->unit; }
+    public function getQuantityMilli(): ?int { return $this->quantityMilli; }
+    public function getRateMinor(): ?int { return $this->rateMinor; }
+    public function isMeasured(): bool { return $this->rateMinor !== null; }
+
+    /** Makes the item measured; the caller has set the amount to round(quantity × rate). */
+    public function measure(?string $unit, ?int $quantityMilli, ?int $rateMinor): static
+    {
+        if ($unit === null && $quantityMilli === null && $rateMinor === null) {
+            $this->unit = $this->quantityMilli = $this->rateMinor = null;
+
+            return $this;
+        }
+        $unit = trim((string) $unit);
+        if ($unit === '' || mb_strlen($unit) > 16 || $quantityMilli === null || $quantityMilli < 1 || $rateMinor === null || $rateMinor < 0) {
+            throw new \InvalidArgumentException('A measured item needs a unit, a positive quantity and a rate.');
+        }
+        $this->unit = $unit;
+        $this->quantityMilli = $quantityMilli;
+        $this->rateMinor = $rateMinor;
+
+        return $this;
+    }
 
     public function update(string $code, string $description, int $amountMinor, ?CostCode $costCode): static
     {

@@ -54,7 +54,7 @@ final class ModuleCatalogTest extends TestCase
     public function test_only_later_additions_default_to_off(): void
     {
         $off = array_values(array_filter(ModuleCatalog::keys(), static fn (string $key): bool => !ModuleCatalog::defaultEnabled($key)));
-        self::assertSame(['construction', 'subcontracting'], $off);
+        self::assertSame(['construction', 'subcontracting', 'estimating', 'equipment', 'site_safety_quality', 'drawings', 'planning'], $off);
         foreach (ModuleCatalog::keys() as $key) {
             if (ModuleCatalog::defaultEnabled($key)) {
                 foreach (ModuleCatalog::MODULES[$key]['requires'] as $required) {
@@ -81,8 +81,8 @@ final class ModuleCatalogTest extends TestCase
                 }
             }
         }
-        self::assertSame(['time_tracking', 'project_operations', 'construction'], ModuleCatalog::dependents('projects'));
-        self::assertSame(['subcontracting'], ModuleCatalog::dependents('construction'));
+        self::assertSame(['time_tracking', 'project_operations', 'construction', 'equipment'], ModuleCatalog::dependents('projects'));
+        self::assertSame(['subcontracting', 'estimating', 'site_safety_quality', 'drawings', 'planning'], ModuleCatalog::dependents('construction'));
     }
 
     public function test_presets_contain_their_dependencies_and_settings_defaults_are_valid(): void

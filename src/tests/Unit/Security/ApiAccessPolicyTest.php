@@ -77,6 +77,46 @@ final class ApiAccessPolicyTest extends TestCase
         'api_construction_site_punch_items_list', 'api_construction_site_punch_items_create', 'api_construction_site_punch_items_progress',
         // Crew sheets: site managers and the project manager record; they and finance read (inline).
         'api_construction_site_crew_time_list', 'api_construction_site_crew_time_create',
+        // Equipment register and usage are readable by all; logging usage needs SiteAccess on the project (inline).
+        'api_equipment_list', 'api_equipment_usage_list', 'api_equipment_usage_create', 'api_equipment_project_usage', 'api_equipment_project_cost_codes',
+        // Warranty claims: readable by all; site team and quantity surveyors write (inline).
+        'api_construction_site_warranty_list', 'api_construction_site_warranty_create', 'api_construction_site_warranty_progress',
+        // Safety and quality: readable by all, incidents reported by anyone; ROLE_HSE or the site team keep records (inline).
+        'api_safety_records_list', 'api_safety_records_create', 'api_safety_permits_close', 'api_safety_incidents_list', 'api_safety_incidents_create',
+        'api_safety_incidents_progress', 'api_safety_actions_mine', 'api_safety_actions_complete', 'api_safety_templates_list',
+        'api_safety_inspections_list', 'api_safety_inspections_create', 'api_safety_inspections_answer', 'api_safety_report',
+        // Drawings and site files: readable by all; the site team and quantity surveyors write (inline, DrawingService).
+        'api_construction_files_drawings_list', 'api_construction_files_drawings_create', 'api_construction_files_drawings_update',
+        'api_construction_files_revisions_create', 'api_construction_files_transmittals_list', 'api_construction_files_transmittals_create',
+        'api_construction_files_transmittals_acknowledge', 'api_construction_files_approvals_list', 'api_construction_files_approvals_create',
+        'api_construction_files_approvals_decide', 'api_construction_files_submittals_list', 'api_construction_files_submittals_create',
+        'api_construction_files_submittals_file', 'api_construction_files_submittals_progress', 'api_construction_files_photos_list',
+        'api_construction_files_photos_create', 'api_construction_files_download', 'api_construction_files_handover',
+        // Planning: readable by all; the site team plans, quantity surveyors decide extensions of time (inline).
+        'api_planning_schedule', 'api_planning_baselines_create', 'api_planning_baselines_variance', 'api_planning_look_ahead',
+        'api_planning_resources', 'api_planning_bookings_create', 'api_planning_bookings_delete', 'api_planning_delays_list',
+        'api_planning_delays_create', 'api_planning_delays_progress',
+        // Subcontractor rating: quantity surveyors and the site team of the project (inline SiteAccess check).
+        'api_subcontracts_rating_save',
+    ];
+
+    /** Checklist templates, which require ROLE_HSE (administrators inherit it). */
+    private const HSE_ROUTES = ['api_safety_templates_create', 'api_safety_templates_update'];
+
+    /** Routes that require ROLE_SITE_MANAGER (administrators inherit it). */
+    private const SITE_MANAGER_ROUTES = [
+        'api_equipment_create', 'api_equipment_update', 'api_equipment_assign', 'api_equipment_off_hire', 'api_equipment_retire',
+        'api_equipment_costs_list', 'api_equipment_costs_create',
+    ];
+
+    /** Estimating routes that require ROLE_ESTIMATOR (administrators inherit it). */
+    private const ESTIMATOR_ROUTES = [
+        'api_estimating_resources_list', 'api_estimating_resources_create', 'api_estimating_resources_update', 'api_estimating_resources_prices',
+        'api_estimating_tenders_list', 'api_estimating_estimates_list', 'api_estimating_estimates_create', 'api_estimating_estimates_show',
+        'api_estimating_estimates_update', 'api_estimating_estimates_finalize', 'api_estimating_estimates_reopen', 'api_estimating_estimates_compare',
+        'api_estimating_estimates_export', 'api_estimating_estimates_import', 'api_estimating_sections_create', 'api_estimating_sections_update',
+        'api_estimating_sections_delete', 'api_estimating_items_create', 'api_estimating_items_update', 'api_estimating_items_delete',
+        'api_estimating_tender_show', 'api_estimating_tender_save', 'api_estimating_tender_submit', 'api_estimating_tender_result',
     ];
 
     /** Construction commercial routes that require ROLE_QUANTITY_SURVEYOR (administrators inherit it). */
@@ -98,9 +138,13 @@ final class ApiAccessPolicyTest extends TestCase
         'api_subcontracts_claims_create', 'api_subcontracts_claims_approve',
         'api_construction_cost_codes_forecast_history', 'api_construction_budget_transfers_list',
         'api_construction_budget_transfers_create', 'api_construction_budget_transfers_decide',
-        'api_construction_change_orders_pdf', 'api_construction_payment_applications_pdf', 'api_construction_advance_invoice',
+        'api_construction_change_orders_pdf', 'api_construction_change_orders_signed_copy_upload', 'api_construction_change_orders_signed_copy_download', 'api_construction_payment_applications_pdf', 'api_construction_advance_invoice',
         'api_subcontracts_documents_list', 'api_subcontracts_documents_create',
-        'api_construction_cost_report_sources', 'api_construction_portfolio',
+        'api_construction_cost_report_sources', 'api_construction_portfolio', 'api_construction_portfolio_cash_flow', 'api_construction_portfolio_subcontractors',
+        // Converting a won estimate creates contract data: quantity surveyors (on top of the estimating class role).
+        'api_construction_estimate_convert', 'api_construction_estimate_importable',
+        // Purchase order allocation, subcontract variations, back-charges, ratings and document files, bonds and cost code templates.
+        'api_construction_allocations_purchase_order', 'api_subcontracts_variations_create', 'api_subcontracts_variations_decide', 'api_subcontracts_back_charges_create', 'api_subcontracts_back_charges_cancel', 'api_subcontracts_supplier_ratings', 'api_subcontracts_documents_file_upload', 'api_subcontracts_documents_file_download', 'api_subcontracts_documents_review', 'api_construction_bonds_list', 'api_construction_bonds_create', 'api_construction_bonds_update', 'api_construction_bonds_close', 'api_construction_cost_code_templates_list', 'api_construction_cost_code_templates_create', 'api_construction_cost_code_templates_update', 'api_construction_cost_codes_from_template',
     ];
 
     /** Routes that require ROLE_FINANCE (administrators inherit it). */
@@ -134,12 +178,16 @@ final class ApiAccessPolicyTest extends TestCase
         'api_sales_payments_create',
         // Subcontractor claims are billed as vendor bills by finance (payables).
         'api_subcontracts_claims_payable_queue', 'api_subcontracts_claims_payable',
+        // Construction accounting: revenue recognition runs and the site payroll export.
+        'api_construction_revenue_recognition_list', 'api_construction_revenue_recognition_run', 'api_construction_payroll_export',
     ];
 
     /** Stock-changing routes that require ROLE_INVENTORY (administrators inherit it; finance users do not). */
     private const INVENTORY_ROUTES = [
         'api_inventory_purchase_orders_create', 'api_inventory_goods_receipt_create',
         'api_inventory_sales_shipment_dispatch', 'api_inventory_returns_create',
+        // Stock transfers between warehouses and site stores.
+        'api_inventory_transfers_create',
     ];
 
     /** Registry routes that require ROLE_DMS_ADMIN (administrators inherit it). */
@@ -176,6 +224,8 @@ final class ApiAccessPolicyTest extends TestCase
         // Disposal decisions: an administrator other than the proposing clerk (checked in DisposalService).
         'api_dms_records_disposals_approve', 'api_dms_records_disposals_reject',
 
+        // Marking a warehouse as a project site store.
+        'api_inventory_warehouses_site',
     ];
 
     /** Routes whose authorization is an ownership check inside the controller. */
@@ -190,7 +240,7 @@ final class ApiAccessPolicyTest extends TestCase
     public function test_every_api_route_is_classified_and_declares_the_expected_role(): void
     {
         $routes = $this->declaredRoutes();
-        $classified = [...self::USER_ROUTES, ...self::FINANCE_ROUTES, ...self::INVENTORY_ROUTES, ...self::DMS_ADMIN_ROUTES, ...self::QUANTITY_SURVEYOR_ROUTES, ...self::ADMIN_ROUTES, ...self::RECORD_LEVEL, ...self::PUBLIC_ROUTES];
+        $classified = [...self::USER_ROUTES, ...self::FINANCE_ROUTES, ...self::INVENTORY_ROUTES, ...self::DMS_ADMIN_ROUTES, ...self::QUANTITY_SURVEYOR_ROUTES, ...self::ESTIMATOR_ROUTES, ...self::SITE_MANAGER_ROUTES, ...self::HSE_ROUTES, ...self::ADMIN_ROUTES, ...self::RECORD_LEVEL, ...self::PUBLIC_ROUTES];
 
         self::assertSame([], array_values(array_diff(array_keys($routes), $classified)), 'Unclassified route: add it to the access policy.');
         self::assertSame([], array_values(array_diff($classified, array_keys($routes))), 'Policy lists a route that no longer exists.');
@@ -209,7 +259,16 @@ final class ApiAccessPolicyTest extends TestCase
             self::assertContains('ROLE_DMS_ADMIN', $routes[$name], sprintf('%s must require ROLE_DMS_ADMIN.', $name));
         }
         foreach (self::QUANTITY_SURVEYOR_ROUTES as $name) {
-            self::assertSame(['ROLE_QUANTITY_SURVEYOR'], $routes[$name], sprintf('%s must require ROLE_QUANTITY_SURVEYOR.', $name));
+            self::assertContains('ROLE_QUANTITY_SURVEYOR', $routes[$name], sprintf('%s must require ROLE_QUANTITY_SURVEYOR.', $name));
+        }
+        foreach (self::HSE_ROUTES as $name) {
+            self::assertSame(['ROLE_HSE'], $routes[$name], sprintf('%s must require ROLE_HSE.', $name));
+        }
+        foreach (self::SITE_MANAGER_ROUTES as $name) {
+            self::assertSame(['ROLE_SITE_MANAGER'], $routes[$name], sprintf('%s must require ROLE_SITE_MANAGER.', $name));
+        }
+        foreach (self::ESTIMATOR_ROUTES as $name) {
+            self::assertSame(['ROLE_ESTIMATOR'], $routes[$name], sprintf('%s must require ROLE_ESTIMATOR.', $name));
         }
         foreach (self::USER_ROUTES as $name) {
             self::assertContains('ROLE_USER', $routes[$name], sprintf('%s must require at least ROLE_USER.', $name));
@@ -259,6 +318,10 @@ final class ApiAccessPolicyTest extends TestCase
         self::assertContains('ROLE_SITE_MANAGER', $hierarchy->getReachableRoleNames(['ROLE_ADMIN']));
         self::assertSame(['ROLE_QUANTITY_SURVEYOR', 'ROLE_USER'], $hierarchy->getReachableRoleNames(['ROLE_QUANTITY_SURVEYOR']));
         self::assertSame(['ROLE_SITE_MANAGER', 'ROLE_USER'], $hierarchy->getReachableRoleNames(['ROLE_SITE_MANAGER']));
+        self::assertSame(['ROLE_ESTIMATOR', 'ROLE_USER'], $hierarchy->getReachableRoleNames(['ROLE_ESTIMATOR']));
+        self::assertSame(['ROLE_HSE', 'ROLE_USER'], $hierarchy->getReachableRoleNames(['ROLE_HSE']));
+        self::assertContains('ROLE_HSE', $hierarchy->getReachableRoleNames(['ROLE_ADMIN']));
+        self::assertContains('ROLE_ESTIMATOR', $hierarchy->getReachableRoleNames(['ROLE_ADMIN']));
         self::assertSame(['ROLE_DMS_ADMIN', 'ROLE_USER'], $hierarchy->getReachableRoleNames(['ROLE_DMS_ADMIN']));
     }
 

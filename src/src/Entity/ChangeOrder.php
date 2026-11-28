@@ -54,6 +54,20 @@ class ChangeOrder
     #[ORM\Column(options: ['default' => 0])]
     private int $timeImpactDays;
 
+    /** @var list<array{description: string, unit: string, quantity_milli: int, rate_minor: int, amount_minor: int}> priced like bill items; their sum is the price change */
+    #[ORM\Column(type: Types::JSON, options: ['default' => '[]'])]
+    private array $pricedLines = [];
+
+    /** The client's signed copy (a site file). */
+    #[ORM\ManyToOne(targetEntity: SiteFile::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    private ?SiteFile $signedCopy = null;
+
+    /** The document-management record created for approval routing. */
+    #[ORM\ManyToOne(targetEntity: Document::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'SET NULL')]
+    private ?Document $document = null;
+
     #[ORM\Column(length: 120, nullable: true)]
     private ?string $clientReference;
 
@@ -106,6 +120,50 @@ class ChangeOrder
     public function getCostLines(): array { return $this->costLines; }
     public function getCostTotalMinor(): int { return array_sum(array_column($this->costLines, 'amount_minor')); }
     public function getTimeImpactDays(): int { return $this->timeImpactDays; }
+    /** @return list<array{description: string, unit: string, quantity_milli: int, rate_minor: int, amount_minor: int}> */
+    public function getPricedLines(): array { return $this->pricedLines; }
+    public function getSignedCopy(): ?SiteFile { return $this->signedCopy; }
+    public function getDocument(): ?Document { return $this->document; }
+
+    /** @param list<array{description: string, unit: string, quantity_milli: int, rate_minor: int, amount_minor: int}> $lines */
+    public function priceWith(array $lines): static
+    {
+        if ($this->status !== 'draft') {
+            throw new \DomainException('Only a draft change order can be priced.');
+        }
+        if (count($lines) > 100) {
+            throw new \InvalidArgumentException('Use at most 100 priced lines.');
+        }
+        $this->pricedLines = $lines;
+        if ($lines !== []) {
+            $this->revenueMinor = array_sum(array_column($lines, 'amount_minor'));
+        }
+
+        return $this;
+    }
+
+    public function attachSignedCopy(SiteFile $file): static
+    {
+        if ($this->status !== 'approved') {
+            throw new \DomainException('Attach the client\'s signed copy to an approved change order.');
+        }
+        if ($file->getProject()->getId() !== $this->project->getId()) {
+            throw new \InvalidArgumentException('The file belongs to another project.');
+        }
+        $this->signedCopy = $file;
+
+        return $this;
+    }
+
+    public function linkDocument(Document $document): static
+    {
+        if ($this->document !== null) {
+            throw new \DomainException('The change order is already in document management.');
+        }
+        $this->document = $document;
+
+        return $this;
+    }
     public function getClientReference(): ?string { return $this->clientReference; }
     public function getAuthor(): User { return $this->author; }
     public function getSubmittedAt(): ?\DateTimeImmutable { return $this->submittedAt; }

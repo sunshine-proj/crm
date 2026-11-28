@@ -60,6 +60,13 @@ class PaymentApplication
     #[ORM\Column(type: Types::BIGINT)]
     private int $claimedMinor = 0;
 
+    /** Value of materials delivered to site but not yet built in, as claimed and as certified (current, not cumulative). */
+    #[ORM\Column(type: Types::BIGINT, options: ['default' => 0])]
+    private int $materialsClaimedMinor = 0;
+
+    #[ORM\Column(type: Types::BIGINT, nullable: true)]
+    private ?int $materialsCertifiedMinor = null;
+
     /** Advance recovered to date (cumulative), set on certification. */
     #[ORM\Column(type: Types::BIGINT, nullable: true)]
     private ?int $advanceRecoveredMinor = null;
@@ -134,6 +141,21 @@ class PaymentApplication
     public function getPreviousCertifiedMinor(): int { return $this->previousCertifiedMinor; }
     public function getPreviousRetentionMinor(): int { return $this->previousRetentionMinor; }
     public function getClaimedMinor(): int { return $this->claimedMinor; }
+    public function getMaterialsClaimedMinor(): int { return $this->materialsClaimedMinor; }
+    public function getMaterialsCertifiedMinor(): ?int { return $this->materialsCertifiedMinor; }
+
+    public function claimMaterials(int $valueMinor): static
+    {
+        $this->requireStatus('draft', 'Only a draft payment application can be changed.');
+        if ($valueMinor < 0) {
+            throw new \InvalidArgumentException('Materials on site cannot be negative.');
+        }
+        $this->materialsClaimedMinor = $valueMinor;
+        $this->claimedMinor = array_sum(array_column($this->lines, 'claimed_cumulative_minor')) + $valueMinor;
+
+        return $this;
+    }
+
     public function getPreviousAdvanceRecoveredMinor(): int { return $this->previousAdvanceRecoveredMinor; }
     public function getAdvanceRecoveredMinor(): ?int { return $this->advanceRecoveredMinor; }
     public function getCertifiedMinor(): ?int { return $this->certifiedMinor; }
@@ -158,7 +180,7 @@ class PaymentApplication
         }
         $this->periodEnd = $periodEnd;
         $this->lines = $lines;
-        $this->claimedMinor = array_sum(array_column($lines, 'claimed_cumulative_minor'));
+        $this->claimedMinor = array_sum(array_column($lines, 'claimed_cumulative_minor')) + $this->materialsClaimedMinor;
         $this->touch();
 
         return $this;
@@ -186,7 +208,7 @@ class PaymentApplication
     /**
      * @param array<int, int> $certifiedByItem cumulative certified amount per contract item id
      */
-    public function certify(array $certifiedByItem, int $retentionMinor, string $reference, string $certifierName, \DateTimeImmutable $certifiedOn, User $recordedBy, int $advanceRecoveredMinor = 0): static
+    public function certify(array $certifiedByItem, int $retentionMinor, string $reference, string $certifierName, \DateTimeImmutable $certifiedOn, User $recordedBy, int $advanceRecoveredMinor = 0, ?int $materialsMinor = null): static
     {
         $this->requireStatus('submitted', 'Only a submitted payment application can be certified.');
         $lines = [];
@@ -197,7 +219,12 @@ class PaymentApplication
             $line['certified_cumulative_minor'] = $certifiedByItem[$line['item_id']];
             $lines[] = $line;
         }
-        $certified = array_sum(array_column($lines, 'certified_cumulative_minor'));
+        $materials = $materialsMinor ?? $this->materialsClaimedMinor;
+        if ($materials < 0) {
+            throw new \InvalidArgumentException('Materials on site cannot be negative.');
+        }
+        $this->materialsCertifiedMinor = $materials;
+        $certified = array_sum(array_column($lines, 'certified_cumulative_minor')) + $materials;
         if ($certified < 0 || $retentionMinor < 0 || $retentionMinor > $certified) {
             throw new \InvalidArgumentException('The certified value to date cannot be negative.');
         }

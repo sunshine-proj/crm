@@ -75,6 +75,10 @@ final class ConstructionPdfService
             $code = $costCodes[$line['cost_code_id']] ?? null;
             $lines .= '<tr><td>'.$this->e($code !== null ? $code->getCode().' '.$code->getName() : '#'.$line['cost_code_id']).'</td>'.$this->amountCell($line['amount_minor']).'</tr>';
         }
+        $priced = '';
+        foreach ($changeOrder->getPricedLines() as $line) {
+            $priced .= '<tr><td>'.$this->e($line['description']).'</td><td>'.$this->e($line['unit']).'</td><td class="amount">'.$this->e($this->money->formatQuantity($line['quantity_milli'])).'</td>'.$this->amountCell($line['rate_minor']).$this->amountCell($line['amount_minor']).'</tr>';
+        }
         $decision = $changeOrder->getDecidedBy() !== null
             ? '<p class="sub">'.$this->e(ucfirst($changeOrder->getStatus())).' by '.$this->e($changeOrder->getDecidedBy()->getUserIdentifier()).' on '.$changeOrder->getDecidedAt()?->format('Y-m-d')
                 .($changeOrder->getDecisionComment() !== null ? ': '.$this->e($changeOrder->getDecisionComment()) : '').'</p>'
@@ -86,6 +90,7 @@ final class ConstructionPdfService
             .($changeOrder->getClientReference() !== null ? ' &nbsp; Client reference: '.$this->e($changeOrder->getClientReference()) : '').'</p>'
             .'<p><strong>Client</strong> '.$this->e((string) $project->getClient()?->getTitle()).'<br><strong>Project</strong> '.$this->e((string) $project->getTitle()).'</p>'
             .($changeOrder->getDescription() !== '' ? '<p>'.nl2br($this->e($changeOrder->getDescription())).'</p>' : '')
+            .($priced !== '' ? '<h2>Priced items</h2><table><thead><tr><th>Description</th><th>Unit</th><th class="amount">Quantity</th><th class="amount">Rate</th><th class="amount">Amount</th></tr></thead><tbody>'.$priced.'</tbody></table>' : '')
             .'<table class="summary"><tbody><tr class="total"><td>Change to the contract price ('.$this->e($currency).')</td>'.$this->amountCell($changeOrder->getRevenueMinor()).'</tr>'
             .'<tr><td>Change to the completion date</td><td class="amount">'.sprintf('%+d days', $changeOrder->getTimeImpactDays()).'</td></tr></tbody></table>'
             .($lines !== '' ? '<h2>Internal budget adjustments</h2><table><thead><tr><th>Cost code</th><th class="amount">Amount</th></tr></thead><tbody>'.$lines.'</tbody></table>' : '')

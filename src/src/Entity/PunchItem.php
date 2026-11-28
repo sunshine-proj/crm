@@ -49,6 +49,17 @@ class PunchItem
     #[ORM\Column(type: Types::DATE_IMMUTABLE, nullable: true)]
     private ?\DateTimeImmutable $dueDate = null;
 
+    /** Optional pin on a drawing: position in basis points of the sheet width and height from the top left. */
+    #[ORM\ManyToOne(targetEntity: Drawing::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    private ?Drawing $drawing = null;
+
+    #[ORM\Column(nullable: true)]
+    private ?int $pinXBp = null;
+
+    #[ORM\Column(nullable: true)]
+    private ?int $pinYBp = null;
+
     #[ORM\Column(length: 24)]
     private string $status = 'open';
 
@@ -99,6 +110,27 @@ class PunchItem
     public function getDueDate(): ?\DateTimeImmutable { return $this->dueDate; }
     public function getStatus(): string { return $this->status; }
     public function isDefectsPeriod(): bool { return $this->defectsPeriod; }
+    public function getDrawing(): ?Drawing { return $this->drawing; }
+    public function getPinXBp(): ?int { return $this->pinXBp; }
+    public function getPinYBp(): ?int { return $this->pinYBp; }
+
+    public function pin(?Drawing $drawing, ?int $xBp, ?int $yBp): static
+    {
+        if ($drawing === null) {
+            $this->drawing = null;
+            $this->pinXBp = $this->pinYBp = null;
+
+            return $this;
+        }
+        if ($drawing->getProject()->getId() !== $this->project->getId() || $xBp === null || $yBp === null || $xBp < 0 || $xBp > 10_000 || $yBp < 0 || $yBp > 10_000) {
+            throw new \InvalidArgumentException('Pin the defect on a drawing of this project, within the sheet.');
+        }
+        $this->drawing = $drawing;
+        $this->pinXBp = $xBp;
+        $this->pinYBp = $yBp;
+
+        return $this;
+    }
     public function getEvidence(): ?string { return $this->evidence; }
     public function getRaisedBy(): User { return $this->raisedBy; }
     public function getClosedBy(): ?User { return $this->closedBy; }

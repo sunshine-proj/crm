@@ -36,6 +36,21 @@ final class ConstructionMoney
         return ($minor < 0 ? '-' : '').intdiv($absolute, 100).'.'.str_pad((string) ($absolute % 100), 2, '0', STR_PAD_LEFT);
     }
 
+    /** "12.5" units as thousandths (12500), up to 999999999.999; null when invalid. */
+    public function parseQuantity(string $quantity): ?int
+    {
+        if (!preg_match('/^(0|[1-9]\d{0,8})(?:\.(\d{1,3}))?$/D', trim($quantity), $matches)) {
+            return null;
+        }
+
+        return (int) $matches[1] * 1000 + (int) str_pad($matches[2] ?? '', 3, '0');
+    }
+
+    public function formatQuantity(int $milli): string
+    {
+        return intdiv($milli, 1000).'.'.str_pad((string) ($milli % 1000), 3, '0', STR_PAD_LEFT);
+    }
+
     /** "5", "5.5" or "5.25" percent as basis points within 0..$maxBp; null when invalid. */
     public function parsePercent(string $percent, int $maxBp = 10_000): ?int
     {

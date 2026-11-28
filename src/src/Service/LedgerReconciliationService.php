@@ -36,6 +36,11 @@ final class LedgerReconciliationService
         'inventory_supplier_return' => 'inventory_supplier_return',
         'inventory_adjustment' => 'inventory_adjustment',
         'inventory_opening' => 'inventory_opening',
+        'construction_certificate' => 'payment_certificate',
+        'construction_advance_reclass' => 'advance_invoice',
+        'construction_retention_release' => 'retention_release_invoice',
+        'subcontract_retention' => 'subcontract_retention',
+        'construction_revenue_recognition' => 'revenue_recognition',
     ];
 
     /** @var array<string, string> valuation kind => posting source type */
@@ -59,6 +64,12 @@ final class LedgerReconciliationService
         private readonly FinancePostingService $postingService,
         private readonly InventoryValuationRepository $valuationRepository,
         private readonly CreditNoteRepository $creditNoteRepository,
+        private readonly \App\Service\Construction\ConstructionLedger $constructionLedger,
+        private readonly \App\Repository\PaymentApplicationRepository $applicationRepository,
+        private readonly \App\Repository\ConstructionContractRepository $contractRepository,
+        private readonly \App\Repository\RetentionReleaseRepository $releaseRepository,
+        private readonly \App\Repository\SubcontractClaimRepository $claimRepository,
+        private readonly \App\Repository\RevenueRecognitionEntryRepository $recognitionRepository,
     ) {
     }
 
@@ -212,12 +223,52 @@ final class LedgerReconciliationService
         }
 
         foreach ($this->valuationRepository->findAll() as $valuation) {
-            if ($valuation->getCurrency() === $currency && $valuation->getValueMinor() !== 0) {
+            // Transfers move value between warehouses inside the inventory account and are never posted.
+            if ($valuation->getCurrency() === $currency && $valuation->getValueMinor() !== 0 && $valuation->getKind() !== InventoryValuation::TRANSFER) {
                 $add(self::VALUATION_SOURCES[$valuation->getKind()], (int) $valuation->getId(), $valuation->getKind().' #'.$valuation->getSourceId(), abs($valuation->getValueMinor()));
             }
         }
+        if ($this->constructionLedger->isActive()) {
+            $this->collectConstructionSources($currency, $add);
+        }
 
         return $sources;
+    }
+
+    /** Construction postings expected once its accounts are mapped (see ConstructionLedger). */
+    private function collectConstructionSources(string $currency, callable $add): void
+    {
+        $issued = ['issued', 'partially_paid', 'paid', 'credited'];
+        foreach ($this->applicationRepository->findBy(['currency' => $currency, 'status' => ['certified', 'invoiced']]) as $application) {
+            [$retention, $advance] = $this->constructionLedger->certificateIncrements($application);
+            $amount = abs($retention) + max(0, $advance);
+            if ($amount > 0) {
+                $add('construction_certificate', (int) $application->getId(), $application->getReference(), $amount);
+            }
+        }
+        foreach ($this->contractRepository->findBy(['currency' => $currency]) as $contract) {
+            $invoice = $contract->getAdvanceInvoice();
+            if ($invoice !== null && in_array($invoice->getStatus(), $issued, true) && $invoice->getNetMinor() > 0) {
+                $add('construction_advance_reclass', (int) $invoice->getId(), (string) $invoice->getInvoiceNumber(), $invoice->getNetMinor());
+            }
+        }
+        foreach ($this->releaseRepository->findBy(['currency' => $currency]) as $release) {
+            $invoice = $release->getInvoice();
+            if (in_array($invoice->getStatus(), $issued, true) && $invoice->getNetMinor() > 0) {
+                $add('construction_retention_release', (int) $invoice->getId(), (string) $invoice->getInvoiceNumber(), $invoice->getNetMinor());
+            }
+        }
+        foreach ($this->claimRepository->findBy(['status' => 'approved']) as $claim) {
+            $retention = $this->constructionLedger->claimRetentionIncrement($claim);
+            if ($claim->getPayableBill() !== null && $claim->getAgreement()->getCurrency() === $currency && $retention > 0) {
+                $add('subcontract_retention', (int) $claim->getId(), $claim->getAgreement()->getReference().' claim '.$claim->getNumber(), $retention);
+            }
+        }
+        foreach ($this->recognitionRepository->findBy(['currency' => $currency]) as $entry) {
+            if ($entry->getChangeMinor() !== 0) {
+                $add('construction_revenue_recognition', (int) $entry->getId(), $entry->getProject()->getTitle().' '.$entry->getAsOf()->format('Y-m-d'), abs($entry->getChangeMinor()));
+            }
+        }
     }
 
     /**

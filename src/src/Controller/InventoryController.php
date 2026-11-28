@@ -171,6 +171,11 @@ final class InventoryController extends AbstractController
         if (!in_array($order->getStatus(), ['open', 'partially_received'], true)) return $this->json(['error' => 'This purchase order cannot receive goods.'], JsonResponse::HTTP_CONFLICT);
         $warehouse = $input->warehouse_id !== null ? $this->warehouseRepository->find($input->warehouse_id) : null;
         if ($warehouse === null || !$warehouse->isActive()) return $this->json(['error' => 'An active warehouse is required.'], JsonResponse::HTTP_BAD_REQUEST);
+        // A construction site store takes deliveries for its own project only, so they stay on that project's cost code.
+        $site = $warehouse->getSiteProject();
+        if ($site !== null && $order->getProject()?->getId() !== $site->getId()) {
+            return $this->json(['error' => sprintf('%s is the site store of project "%s"; it receives only purchase orders charged to that project.', $warehouse->getName(), $site->getTitle())], JsonResponse::HTTP_CONFLICT);
+        }
         try {
             $receivedAt = $input->received_at !== null ? $this->parseDate($input->received_at) : new \DateTimeImmutable('today');
         } catch (\InvalidArgumentException) {

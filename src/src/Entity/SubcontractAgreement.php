@@ -55,6 +55,19 @@ class SubcontractAgreement
     #[ORM\Column(length: 16)]
     private string $status = 'active';
 
+    #[ORM\Column(nullable: true)]
+    private ?int $paymentTermsDays = null;
+
+    #[ORM\Column(type: Types::DATE_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $startDate = null;
+
+    #[ORM\Column(type: Types::DATE_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $endDate = null;
+
+    /** @var list<array{cost_code_id: int, value_minor: int}> value per cost code when the subcontract spans several; empty: all on the cost code */
+    #[ORM\Column(type: Types::JSON, options: ['default' => '[]'])]
+    private array $costSplit = [];
+
     /** @var list<string> SubcontractorDocument kinds that must be valid before claims are approved or billed */
     #[ORM\Column(type: Types::JSON, options: ['default' => '[]'])]
     private array $requiredDocuments = [];
@@ -105,6 +118,84 @@ class SubcontractAgreement
     public function getCreatedBy(): User { return $this->createdBy; }
     /** @return list<string> */
     public function getRequiredDocuments(): array { return $this->requiredDocuments; }
+    public function getPaymentTermsDays(): ?int { return $this->paymentTermsDays; }
+    public function getStartDate(): ?\DateTimeImmutable { return $this->startDate; }
+    public function getEndDate(): ?\DateTimeImmutable { return $this->endDate; }
+    /** @return list<array{cost_code_id: int, value_minor: int}> */
+    public function getCostSplit(): array { return $this->costSplit; }
+
+    /** @return list<array{cost_code_id: int, value_minor: int}> the split, or everything on the main cost code */
+    public function effectiveSplit(): array
+    {
+        return $this->costSplit !== [] ? $this->costSplit : [['cost_code_id' => (int) $this->costCode->getId(), 'value_minor' => $this->valueMinor]];
+    }
+
+    public function setTerms(?int $paymentTermsDays, ?\DateTimeImmutable $start, ?\DateTimeImmutable $end): static
+    {
+        if (($paymentTermsDays !== null && ($paymentTermsDays < 0 || $paymentTermsDays > 365)) || ($start !== null && $end !== null && $end < $start)) {
+            throw new \InvalidArgumentException('Payment terms are 0 to 365 days, and the subcontract ends on or after it starts.');
+        }
+        $this->paymentTermsDays = $paymentTermsDays;
+        $this->startDate = $start;
+        $this->endDate = $end;
+        $this->updatedAt = new \DateTimeImmutable();
+
+        return $this;
+    }
+
+    /**
+     * Spreads the subcontract value over cost codes of the project; the lines must add up to the value.
+     *
+     * @param list<array{cost_code: CostCode, value_minor: int}> $lines empty for a single cost code
+     */
+    public function split(array $lines): static
+    {
+        if ($lines === []) {
+            $this->costSplit = [];
+
+            return $this;
+        }
+        $seen = [];
+        $total = 0;
+        foreach ($lines as $line) {
+            if ($line['cost_code']->getProject()->getId() !== $this->project->getId() || $line['value_minor'] < 1 || isset($seen[$line['cost_code']->getId()])) {
+                throw new \InvalidArgumentException('Split over distinct cost codes of this project with positive values.');
+            }
+            $seen[$line['cost_code']->getId()] = true;
+            $total += $line['value_minor'];
+        }
+        if ($total !== $this->valueMinor) {
+            throw new \InvalidArgumentException('The split must add up to the subcontract value.');
+        }
+        $this->costSplit = array_map(static fn (array $line): array => ['cost_code_id' => (int) $line['cost_code']->getId(), 'value_minor' => $line['value_minor']], $lines);
+
+        return $this;
+    }
+
+    /** A variation changes the value; with a split, the change lands on the main cost code's line. */
+    public function vary(int $deltaMinor, int $approvedToDateMinor): static
+    {
+        $this->setValue($this->valueMinor + $deltaMinor, $approvedToDateMinor);
+        if ($this->costSplit !== []) {
+            $main = (int) $this->costCode->getId();
+            $found = false;
+            foreach ($this->costSplit as $index => $line) {
+                if ($line['cost_code_id'] === $main) {
+                    $this->costSplit[$index]['value_minor'] += $deltaMinor;
+                    $found = true;
+                }
+            }
+            if (!$found) {
+                $this->costSplit[] = ['cost_code_id' => $main, 'value_minor' => $deltaMinor];
+            }
+            if (min(array_column($this->costSplit, 'value_minor')) < 0) {
+                throw new \DomainException('The variation would make a cost code line of the split negative.');
+            }
+            $this->costSplit = array_values(array_filter($this->costSplit, static fn (array $line): bool => $line['value_minor'] > 0));
+        }
+
+        return $this;
+    }
 
     /** @param list<string> $kinds */
     public function requireDocuments(array $kinds): static
@@ -138,6 +229,15 @@ class SubcontractAgreement
 
     /** Changes the subcontract value; it cannot drop below what has already been approved. */
     public function revalue(int $valueMinor, int $approvedToDateMinor): static
+    {
+        if ($this->costSplit !== [] && $valueMinor !== $this->valueMinor) {
+            throw new \DomainException('This subcontract is split over cost codes: change its value with a variation or a new split.');
+        }
+
+        return $this->setValue($valueMinor, $approvedToDateMinor);
+    }
+
+    private function setValue(int $valueMinor, int $approvedToDateMinor): static
     {
         if (!$this->isActive()) {
             throw new \DomainException('A closed subcontract cannot be changed.');

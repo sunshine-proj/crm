@@ -20,6 +20,7 @@ use App\Repository\PaymentApplicationRepository;
 use App\Repository\SubcontractAgreementRepository;
 use App\Repository\TaskRepository;
 use App\Service\FinanceCatalog;
+use App\Service\Estimating\EstimateCalculator;
 use App\Service\Module\ModuleGate;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\ORM\EntityManagerInterface;
@@ -44,6 +45,7 @@ final class ContractService
         private readonly BudgetTransferRepository $transfers,
         private readonly ExpenseRepository $expenses,
         private readonly ConstructionMoney $money,
+        private readonly EstimateCalculator $calculator,
         private readonly FinanceCatalog $financeCatalog,
         private readonly ModuleGate $modules,
         private readonly EntityManagerInterface $entityManager,
@@ -118,7 +120,12 @@ final class ContractService
         $this->requireBaselineOpen($contract);
         [$code, $description, $amount, $costCode] = $this->itemFields($project, $input);
         $this->requireFreeItemCode($contract, $code, null);
+        $measure = $this->measurement($input);
+        if ($measure !== null) {
+            $amount = $measure[3];
+        }
         $item = ConstructionRefused::guard(static fn (): ContractItem => new ContractItem($contract, $code, $description, $amount, $costCode));
+        ConstructionRefused::guard(static fn (): ContractItem => $item->measure($measure[0] ?? null, $measure[1] ?? null, $measure[2] ?? null));
         $this->entityManager->persist($item);
         $this->flushUnique('Another contract item already uses this code.');
 
@@ -134,7 +141,12 @@ final class ContractService
         $this->requireBaselineOpen($item->getContract());
         [$code, $description, $amount, $costCode] = $this->itemFields($item->getContract()->getProject(), $input);
         $this->requireFreeItemCode($item->getContract(), $code, $item);
+        $measure = $this->measurement($input);
+        if ($measure !== null) {
+            $amount = $measure[3];
+        }
         ConstructionRefused::guard(static fn (): ContractItem => $item->update($code, $description, $amount, $costCode));
+        ConstructionRefused::guard(static fn (): ContractItem => $item->measure($measure[0] ?? null, $measure[1] ?? null, $measure[2] ?? null));
         $this->flushUnique('Another contract item already uses this code.');
 
         return $item;
@@ -290,6 +302,42 @@ final class ContractService
         }
     }
 
+    /**
+     * A measured item (unit, quantity, rate) or null for a lump sum; the amount is quantity × rate, rounded half up.
+     *
+     * @return array{0: string, 1: int, 2: int, 3: int}|null
+     */
+    public function measurement(array $input): ?array
+    {
+        $unit = is_string($input['unit'] ?? null) ? trim($input['unit']) : '';
+        if ($unit === '') {
+            return null;
+        }
+        $quantity = is_string($input['quantity'] ?? null) ? $this->money->parseQuantity($input['quantity']) : null;
+        if ($quantity === null || $quantity < 1) {
+            throw ConstructionRefused::invalid('Quantity must be a positive number with at most three decimals.');
+        }
+        $rate = $this->amount($input['rate'] ?? null, 'Rate');
+        $amount = $this->extend($quantity, $rate);
+
+        return [$unit, $quantity, $rate, $amount];
+    }
+
+    /** quantity (thousandths) × rate, rounded half up, within the amount limit. */
+    public function extend(int $quantityMilli, int $rateMinor): int
+    {
+        try {
+            $amount = $this->calculator->roundedMulDiv($quantityMilli, $rateMinor, 1000);
+        } catch (\Throwable) {
+            $amount = PHP_INT_MAX;
+        }
+        if ($amount > ConstructionMoney::MAX_ABS_MINOR) {
+            throw ConstructionRefused::invalid('Quantity × rate is too large.');
+        }
+
+        return $amount;
+    }
+
     /** @return array{0: string, 1: string, 2: int, 3: ?CostCode} */
     private function itemFields(Project $project, array $input): array
     {
@@ -302,7 +350,7 @@ final class ContractService
         return [
             $code,
             (string) ($input['description'] ?? ''),
-            $this->amount($input['amount'] ?? null, 'Amount'),
+            is_string($input['unit'] ?? null) && trim($input['unit']) !== '' ? 0 : $this->amount($input['amount'] ?? null, 'Amount'),
             $costCodeId !== null ? $this->costCodeOf($project, (int) $costCodeId) : null,
         ];
     }

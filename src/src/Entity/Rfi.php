@@ -43,6 +43,10 @@ class Rfi
     #[ORM\Column(type: Types::DATE_IMMUTABLE)]
     private \DateTimeImmutable $dueDate;
 
+    #[ORM\ManyToOne(targetEntity: Drawing::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    private ?Drawing $drawing = null;
+
     #[ORM\Column(length: 16)]
     private string $status = 'open';
 
@@ -90,6 +94,17 @@ class Rfi
     public function getAddressedTo(): string { return $this->addressedTo; }
     public function getDueDate(): \DateTimeImmutable { return $this->dueDate; }
     public function getStatus(): string { return $this->status; }
+    public function getDrawing(): ?Drawing { return $this->drawing; }
+
+    public function referTo(?Drawing $drawing): static
+    {
+        if ($drawing !== null && $drawing->getProject()->getId() !== $this->project->getId()) {
+            throw new \InvalidArgumentException('The drawing belongs to another project.');
+        }
+        $this->drawing = $drawing;
+
+        return $this;
+    }
     public function getAnswer(): ?string { return $this->answer; }
     public function getAnsweredBy(): ?string { return $this->answeredBy; }
     public function getAnsweredOn(): ?\DateTimeImmutable { return $this->answeredOn; }

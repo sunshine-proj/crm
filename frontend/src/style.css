@@ -3787,3 +3787,40 @@ input[type="radio"] {
 .construction-link:hover {
   text-decoration: underline;
 }
+.construction-estimate-section {
+  flex-direction: column;
+}
+.construction-gantt {
+  display: grid;
+  gap: 4px;
+}
+.construction-gantt-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 30%) 1fr;
+  gap: 8px;
+  align-items: center;
+}
+.construction-gantt-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.construction-gantt-track {
+  position: relative;
+  height: 18px;
+  border-radius: 4px;
+  background: var(--surface-raised);
+}
+.construction-gantt-bar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 3px;
+  background: var(--accent-strong);
+}
+.construction-gantt-bar.critical {
+  background: var(--danger);
+}
+.construction-gantt-bar.done {
+  opacity: 0.45;
+}

@@ -44,3 +44,9 @@ export function isSiteManagerToken(token: string | null): boolean {
   const roles = rolesFromToken(token);
   return roles.includes("ROLE_SITE_MANAGER") || roles.includes("ROLE_ADMIN");
 }
+
+/** Estimators (ROLE_ESTIMATOR) and administrators: cost database, bills of quantities and tenders. */
+export function isEstimatorToken(token: string | null): boolean {
+  const roles = rolesFromToken(token);
+  return roles.includes("ROLE_ESTIMATOR") || roles.includes("ROLE_ADMIN");
+}

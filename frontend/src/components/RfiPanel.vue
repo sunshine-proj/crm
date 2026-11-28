@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { apiRequest, errorText } from "../lib/api";
 import { rfiStatusLabels, type Rfi, type RfiStatus } from "../lib/construction";
+import { hasModule } from "../lib/modules";
 
 const props = defineProps<{ projectId: number }>();
 const items = ref<Rfi[]>([]);
@@ -11,7 +12,8 @@ const errorMessage = ref("");
 const notice = ref("");
 const isSaving = ref(false);
 const today = new Date().toISOString().slice(0, 10);
-const form = reactive({ subject: "", question: "", addressed_to: "", due_date: "" });
+const form = reactive({ subject: "", question: "", addressed_to: "", due_date: "", drawing_id: "" });
+const drawings = ref<{ id: number; number: string; title: string }[]>([]);
 const answers = reactive<Record<number, { answer: string; answered_by: string; answered_on: string; reason: string; due_date: string }>>({});
 const overdue = computed(() => items.value.filter((item) => item.overdue).length);
 
@@ -20,6 +22,7 @@ async function load() {
     const result = await apiRequest<{ can_write: boolean; items: Rfi[] }>(`/construction/projects/${props.projectId}/rfis${filter.value ? `?status=${filter.value}` : ""}`);
     canWrite.value = result.can_write;
     items.value = result.items;
+    if (hasModule("drawings") && drawings.value.length === 0) drawings.value = (await apiRequest<{ items: { id: number; number: string; title: string }[] }>(`/construction/projects/${props.projectId}/drawings`).catch(() => ({ items: [] }))).items;
     for (const item of items.value) answers[item.id] ??= { answer: "", answered_by: item.addressed_to, answered_on: today, reason: "", due_date: "" };
   } catch (error) {
     errorMessage.value = errorText(error, "Unable to load RFIs.");
@@ -43,8 +46,8 @@ async function run(action: () => Promise<unknown>, done: string) {
 
 function raise() {
   return run(async () => {
-    const rfi = await apiRequest<Rfi>(`/construction/projects/${props.projectId}/rfis`, { method: "POST", body: JSON.stringify(form) });
-    Object.assign(form, { subject: "", question: "", addressed_to: "", due_date: "" });
+    const rfi = await apiRequest<Rfi>(`/construction/projects/${props.projectId}/rfis`, { method: "POST", body: JSON.stringify({ ...form, drawing_id: form.drawing_id ? Number(form.drawing_id) : null }) });
+    Object.assign(form, { subject: "", question: "", addressed_to: "", due_date: "", drawing_id: "" });
     notice.value = `${rfi.reference} raised.`;
   }, "RFI raised.");
 }
@@ -68,6 +71,7 @@ onMounted(load);
         <div class="construction-wide"><label for="rfi-subject">Subject</label><input id="rfi-subject" v-model="form.subject" required maxlength="255" /></div>
         <div><label for="rfi-to">Addressed to</label><input id="rfi-to" v-model="form.addressed_to" required maxlength="180" placeholder="Architect, engineer, client" /></div>
         <div><label for="rfi-due">Answer due</label><input id="rfi-due" v-model="form.due_date" type="date" required /></div>
+        <div v-if="drawings.length"><label for="rfi-drawing">Drawing</label><select id="rfi-drawing" v-model="form.drawing_id"><option value="">None</option><option v-for="drawing in drawings" :key="drawing.id" :value="String(drawing.id)">{{ drawing.number }} {{ drawing.title }}</option></select></div>
         <div class="construction-wide"><label for="rfi-question">Question</label><textarea id="rfi-question" v-model="form.question" required rows="3" maxlength="10000" /></div>
         <button class="edit-button" type="submit" :disabled="isSaving">Raise RFI</button>
       </form>
@@ -80,7 +84,7 @@ onMounted(load);
       <p v-if="items.length === 0" class="muted">No RFIs.</p>
       <article v-for="item in items" :key="item.id" class="construction-record">
         <div>
-          <p class="card-kicker">{{ item.reference }} · to {{ item.addressed_to }} · due {{ item.due_date }} · raised by {{ item.raised_by }}</p>
+          <p class="card-kicker">{{ item.reference }}<template v-if="item.drawing_number"> · {{ item.drawing_number }}</template> · to {{ item.addressed_to }} · due {{ item.due_date }} · raised by {{ item.raised_by }}</p>
           <h4>{{ item.subject }} <span class="status-pill">{{ rfiStatusLabels[item.status] }}</span> <span v-if="item.overdue" class="time-over-text">overdue</span></h4>
           <p class="dms-prewrap">{{ item.question }}</p>
           <p v-if="item.answer" class="dms-prewrap"><strong>Answer from {{ item.answered_by }} ({{ item.answered_on }}):</strong> {{ item.answer }}</p>

@@ -10,6 +10,8 @@ security:
     # ROLE_QUANTITY_SURVEYOR: construction commercial work - contracts, cost codes and cost control, change orders,
     # payment applications and retention, subcontracts and claim approval. ROLE_SITE_MANAGER: site diary and
     # verification of subcontractor claims on any project (project managers may do both on their own projects).
+    # ROLE_ESTIMATOR: cost database, bills of quantities, estimates and tenders. ROLE_HSE: safety officer - safety and
+    # quality records on every project and the inspection checklists.
     # ROLE_ADMIN keeps configuration, master data, period close, journal reversal and user-management rights.
     role_hierarchy:
         ROLE_FINANCE: ROLE_USER
@@ -17,7 +19,9 @@ security:
         ROLE_DMS_ADMIN: ROLE_USER
         ROLE_QUANTITY_SURVEYOR: ROLE_USER
         ROLE_SITE_MANAGER: ROLE_USER
-        ROLE_ADMIN: [ROLE_FINANCE, ROLE_INVENTORY, ROLE_DMS_ADMIN, ROLE_QUANTITY_SURVEYOR, ROLE_SITE_MANAGER, ROLE_USER]
+        ROLE_ESTIMATOR: ROLE_USER
+        ROLE_HSE: ROLE_USER
+        ROLE_ADMIN: [ROLE_FINANCE, ROLE_INVENTORY, ROLE_DMS_ADMIN, ROLE_QUANTITY_SURVEYOR, ROLE_SITE_MANAGER, ROLE_ESTIMATOR, ROLE_HSE, ROLE_USER]
 
     providers:
         # users_in_memory: { memory: null }

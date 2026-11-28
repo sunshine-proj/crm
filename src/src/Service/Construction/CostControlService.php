@@ -6,14 +6,20 @@ use App\Dto\CostReport;
 use App\Dto\CostReportRow;
 use App\Entity\ChangeOrder;
 use App\Entity\Project;
+use App\Repository\BackChargeRepository;
 use App\Repository\ChangeOrderRepository;
 use App\Repository\ContractItemRepository;
 use App\Repository\CostCodeRepository;
+use App\Repository\EquipmentCostRepository;
+use App\Repository\EquipmentUsageRepository;
 use App\Repository\ExpenseRepository;
+use App\Repository\PayableBillRepository;
+use App\Repository\PurchaseOrderRepository;
 use App\Repository\PaymentApplicationRepository;
 use App\Repository\SubcontractAgreementRepository;
 use App\Repository\SubcontractClaimRepository;
 use App\Repository\TimeEntryRepository;
+use App\Service\Estimating\EstimateCalculator;
 use App\Service\Module\ModuleGate;
 
 /**
@@ -38,6 +44,12 @@ final class CostControlService
         private readonly PaymentApplicationRepository $applications,
         private readonly ConstructionMoney $money,
         private readonly ModuleGate $modules,
+        private readonly EquipmentUsageRepository $equipmentUsage,
+        private readonly EquipmentCostRepository $equipmentCosts,
+        private readonly PurchaseOrderRepository $purchaseOrders,
+        private readonly PayableBillRepository $bills,
+        private readonly BackChargeRepository $backCharges,
+        private readonly EstimateCalculator $calculator,
     ) {
     }
 
@@ -80,13 +92,52 @@ final class CostControlService
             }
         }
 
+        $excluded['equipment_other_currency'] = 0;
+        foreach ([...$this->equipmentUsage->chargesByCostCode($project), ...$this->equipmentCosts->chargesByCostCode($project)] as $group) {
+            if ($group['currency'] !== $currency) {
+                ++$excluded['equipment_other_currency'];
+            } else {
+                $rowFor($group['cost_code_id'])->actualEquipment += $group['amount'];
+            }
+        }
+
+        // Purchase orders charged to cost codes: the order value is committed, bills matched to it are actual.
+        foreach ($this->purchaseOrders->findBy(['project' => $project]) as $order) {
+            if ($order->getCurrency() !== $currency || !in_array($order->getStatus(), ['open', 'partially_received', 'received', 'closed'], true)) {
+                continue;
+            }
+            $row = $rowFor($order->getCostCode()?->getId());
+            $billed = array_sum(array_map(static fn ($bill): int => $bill->getTotalMinor(), $this->bills->findBy(['purchaseOrder' => $order])));
+            $row->committed += max($order->getTotalMinor(), $billed);
+            $row->actualPurchases += $billed;
+        }
+
         $approvedByAgreement = $this->claims->approvedToDateByAgreement($project);
-        foreach ($this->agreements->findForProject($project) as $agreement) {
+        $recovered = [];
+        $projectAgreements = $this->agreements->findForProject($project);
+        foreach ($projectAgreements === [] ? [] : $this->backCharges->findBy(['agreement' => $projectAgreements, 'status' => ['open', 'deducted']]) as $charge) {
+            $recovered[(int) $charge->getAgreement()->getId()] = ($recovered[(int) $charge->getAgreement()->getId()] ?? 0) + $charge->getAmountMinor();
+        }
+        foreach ($projectAgreements as $agreement) {
             $approved = $approvedByAgreement[(int) $agreement->getId()] ?? 0;
-            $row = $rowFor((int) $agreement->getCostCode()->getId());
-            // A closed subcontract commits only what was approved; the rest is released.
-            $row->committed += $agreement->isActive() ? $agreement->getValueMinor() : $approved;
-            $row->actualSubcontract += $approved;
+            // A closed subcontract commits only what was approved; the rest is released. Back-charges recover cost
+            // from the subcontractor: they lower actual and committed cost alike.
+            $back = $recovered[(int) $agreement->getId()] ?? 0;
+            $committed = ($agreement->isActive() ? $agreement->getValueMinor() : $approved) - $back;
+            $actual = $approved - $back;
+            $split = $agreement->effectiveSplit();
+            $weights = array_column($split, 'value_minor');
+            foreach ([$committed, $actual] as $index => $total) {
+                $shares = $total >= 0 ? $this->calculator->allocate($weights, $total) : array_map(static fn (int $share): int => -$share, $this->calculator->allocate($weights, -$total));
+                foreach ($split as $position => $line) {
+                    $row = $rowFor($line['cost_code_id']);
+                    if ($index === 0) {
+                        $row->committed += $shares[$position];
+                    } else {
+                        $row->actualSubcontract += $shares[$position];
+                    }
+                }
+            }
         }
 
         foreach ($codes as $costCode) {
@@ -166,7 +217,7 @@ final class CostControlService
         $approved = $this->claims->approvedToDateByAgreement($project);
         $subcontracts = [];
         foreach ($this->agreements->findForProject($project) as $agreement) {
-            if ($costCodeId !== null && $agreement->getCostCode()->getId() === $costCodeId) {
+            if ($costCodeId !== null && in_array($costCodeId, array_column($agreement->effectiveSplit(), 'cost_code_id'), true)) {
                 $subcontracts[] = ['id' => $agreement->getId(), 'reference' => $agreement->getReference(), 'title' => $agreement->getTitle(), 'supplier_name' => $agreement->getSupplier()->getName(), 'status' => $agreement->getStatus(), 'value' => $this->money->format($agreement->getValueMinor()), 'approved_to_date' => $this->money->format($approved[(int) $agreement->getId()] ?? 0)];
             }
         }
@@ -189,6 +240,8 @@ final class CostControlService
             'actual_labor' => $this->money->format($row->actualLabor),
             'actual_expenses' => $this->money->format($row->actualExpenses),
             'actual_subcontract' => $this->money->format($row->actualSubcontract),
+            'actual_equipment' => $this->money->format($row->actualEquipment),
+            'actual_purchases' => $this->money->format($row->actualPurchases),
             'actual' => $this->money->format($row->actual()),
             'forecast_to_complete' => $this->money->format($row->forecastToComplete),
             'forecast_is_default' => $row->forecastIsDefault,
@@ -216,7 +269,7 @@ final class CostControlService
                 'margin_warning_percent' => $report->marginWarningPercent,
             ],
             'excluded' => $report->excluded,
-            'basis' => 'Actual cost: approved time at its cost-rate snapshot (charged to the cost code of the entry\'s task), approved expenses and approved subcontractor claims, in the contract currency only. Budget: original plus approved change orders and approved budget transfers. Committed: active subcontract values. Forecast at completion = actual + committed not yet claimed + forecast to complete (default: the rest of the budget). Percent complete = actual / forecast at completion (cost-to-cost); earned revenue = contract value × percent complete; over/under billing = certified to date − earned revenue. Pending change orders are not in the contract value.',
+            'basis' => 'Actual cost: approved time at its cost-rate snapshot (charged to the cost code of the entry\'s task), approved expenses, approved subcontractor claims and equipment charges (usage at the internal rate, plus running costs charged to the project), in the contract currency only. Budget: original plus approved change orders and approved budget transfers. Committed: active subcontract values and purchase orders charged to the code (bills matched to them are actual). Forecast at completion = actual + committed not yet claimed + forecast to complete (default: the rest of the budget). Percent complete = actual / forecast at completion (cost-to-cost); earned revenue = contract value × percent complete; over/under billing = certified to date − earned revenue. Pending change orders are not in the contract value.',
         ];
     }
 }

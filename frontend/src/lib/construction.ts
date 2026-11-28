@@ -13,7 +13,7 @@ export type Contract = {
 export type CostCode = { id: number; code: string; name: string; budget: string; forecast_to_complete: string | null; forecast_updated_by: string | null; forecast_updated_at: string | null };
 export type CostRow = {
   cost_code_id: number | null; code: string; name: string; budget_original: string; budget_changes: string; budget: string; committed: string;
-  committed_remaining: string; actual_labor: string; actual_expenses: string; actual_subcontract: string; actual: string;
+  committed_remaining: string; actual_labor: string; actual_expenses: string; actual_subcontract: string; actual_equipment: string; actual: string;
   forecast_to_complete: string; forecast_is_default: boolean; forecast_at_completion: string; variance: string; over_budget: boolean;
 };
 export type CostReport = {
@@ -29,6 +29,7 @@ export type ChangeOrderStatus = "draft" | "submitted" | "approved" | "rejected" 
 export type ChangeOrder = {
   id: number; reference: string; title: string; description: string; origin: "client_instruction" | "contractor_claim"; status: ChangeOrderStatus;
   revenue: string; cost_lines: { cost_code_id: number; amount: string }[]; cost_total: string; time_impact_days: number; client_reference: string | null;
+  priced_lines: PricedLine[]; signed_copy: { file_name: string; sha256: string; uploaded_by: string; uploaded_at: string } | null;
   author_email: string; decided_by: string | null; decided_at: string | null; decision_comment: string | null; created_at: string;
 };
 export type ApplicationStatus = "draft" | "submitted" | "certified" | "invoiced";
@@ -181,12 +182,13 @@ export function complianceText(row: ComplianceRow, today: string, warningDays = 
 export type RfiStatus = "open" | "answered" | "closed";
 export type Rfi = {
   id: number; reference: string; subject: string; question: string; addressed_to: string; due_date: string; overdue: boolean; status: RfiStatus;
-  answer: string | null; answered_by: string | null; answered_on: string | null; raised_by: string; closed_by: string | null; can_edit: boolean;
+  answer: string | null; answered_by: string | null; answered_on: string | null; raised_by: string; closed_by: string | null; can_edit: boolean; drawing_id: number | null; drawing_number: string | null;
 };
 export type PunchStatus = "open" | "ready_for_inspection" | "closed";
 export type PunchItem = {
   id: number; reference: string; title: string; description: string; location: string; supplier_id: number | null; responsible: string; due_date: string | null;
   overdue: boolean; status: PunchStatus; defects_period: boolean; evidence: string | null; raised_by: string; closed_by: string | null; can_edit: boolean;
+  drawing_id: number | null; drawing_number: string | null; pin_x: string | null; pin_y: string | null;
 };
 export type CrewSheet = { id: number; work_date: string; description: string; rows: { time_entry_id: number; user_id: number; user_email: string; task_id: number | null; minutes: number }[]; total_minutes: number; recorded_by: string };
 export type CostSources = {
@@ -226,4 +228,64 @@ export function hoursToMinutes(text: string): number | null {
   if (clock) minutes = Number(clock[1]) * 60 + Number(clock[2]);
   else if (decimal) minutes = Number(decimal[1]) * 60 + Math.round((Number((decimal[2] ?? "0").padEnd(2, "0")) * 60) / 100);
   return minutes !== null && minutes >= 1 && minutes <= 1440 ? minutes : null;
+}
+
+export type BondKind = "bid" | "performance" | "advance_payment" | "retention";
+export type BondStatus = "held" | "returned" | "called";
+export type ContractBond = { id: number; kind: BondKind; issuer: string; reference: string; amount: string; currency: string; issued_on: string; expires_on: string; status: BondStatus; closed_on: string | null; recorded_by: string };
+export type CostCodeTemplate = { id: number; name: string; lines: { code: string; name: string }[]; updated_at: string };
+
+export const bondKindLabels: Record<BondKind, string> = { bid: "Bid bond", performance: "Performance bond", advance_payment: "Advance payment guarantee", retention: "Retention bond" };
+export const bondStatusLabels: Record<BondStatus, string> = { held: "Held", returned: "Returned", called: "Called" };
+
+/** Expiry wording for a bond still held by the client; closed bonds have no expiry warning. */
+export function bondExpiryText(bond: Pick<ContractBond, "status" | "expires_on">, today: string, warningDays = 30): { text: string; warn: boolean } {
+  if (bond.status !== "held") return { text: "", warn: false };
+  const days = daysUntil(bond.expires_on, today);
+  if (days < 0) return { text: `Expired ${-days} day${days === -1 ? "" : "s"} ago`, warn: true };
+  if (days === 0) return { text: "Expires today", warn: true };
+  return { text: `Expires in ${days} day${days === 1 ? "" : "s"}`, warn: days <= warningDays };
+}
+
+/** Code and name pairs of the project's cost codes, for saving them as a company template. */
+export function templateLines(codes: Pick<CostCode, "code" | "name">[]): { code: string; name: string }[] {
+  return codes.map((code) => ({ code: code.code, name: code.name }));
+}
+
+export type PricedLine = { description: string; unit: string; quantity: string; rate: string; amount: string };
+export type PricedLineRow = { description: string; unit: string; quantity: string; rate: string };
+
+/** "12.5" as thousandths (12500); null unless a positive quantity with at most three decimals. */
+export function parseQuantity(text: string): number | null {
+  const match = /^(0|[1-9]\d{0,8})(?:\.(\d{1,3}))?$/.exec(text.trim());
+  if (!match) return null;
+  const milli = Number(match[1]) * 1000 + Number((match[2] ?? "").padEnd(3, "0"));
+  return milli > 0 ? milli : null;
+}
+
+/**
+ * Preview of one priced line (quantity × rate, half up on the magnitude, as the API rounds). Display only: the price
+ * change of the change order always comes from the API.
+ */
+export function pricedLineAmount(quantity: string, rate: string): string | null {
+  const milli = parseQuantity(quantity);
+  const rateMinor = parseAmount(rate, true);
+  if (milli === null || rateMinor === null) return null;
+  const magnitude = (BigInt(milli) * BigInt(Math.abs(rateMinor)) + 500n) / 1000n;
+  if (magnitude > BigInt(MAX_ABS_MINOR)) return null; // the API refuses it as too large
+  const minor = Number(magnitude) * (rateMinor < 0 ? -1 : 1);
+  return formatAmount(minor);
+}
+
+/** Priced line rows as the API payload, or a message naming the first invalid row. */
+export function pricedLinesPayload(rows: PricedLineRow[]): PricedLineRow[] | string {
+  const payload: PricedLineRow[] = [];
+  for (const [index, row] of rows.entries()) {
+    const line = { description: row.description.trim(), unit: row.unit.trim(), quantity: row.quantity.trim(), rate: row.rate.trim() };
+    if (!line.description || !line.unit || parseQuantity(line.quantity) === null || parseAmount(line.rate, true) === null) {
+      return `Priced line ${index + 1} needs a description, a unit, a positive quantity (up to three decimals) and a rate.`;
+    }
+    payload.push(line);
+  }
+  return payload;
 }

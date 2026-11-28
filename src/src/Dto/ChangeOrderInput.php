@@ -23,6 +23,9 @@ final class ChangeOrderInput
         public readonly ?int $time_impact_days = 0,
         #[Assert\Length(max: 120)]
         public readonly ?string $client_reference = null,
+        /** @var list<array<string, mixed>>|null priced like bill items; null leaves the lines unchanged */
+        #[Assert\Count(max: 100)]
+        public readonly ?array $priced_lines = null,
     ) {
     }
 

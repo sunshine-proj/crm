@@ -69,11 +69,11 @@ final class ModuleConfigurator
 
     /** Ready-made module sets an administrator can apply and then adjust; role restrictions and settings are kept. */
     public const PRESETS = [
-        'full' => ['label' => 'Everything', 'modules' => ['clients', 'news', 'sales_pipeline', 'projects', 'time_tracking', 'project_operations', 'sales', 'inventory', 'invoices', 'accounting', 'bank', 'organization_structure', 'document_management', 'construction', 'subcontracting']],
+        'full' => ['label' => 'Everything', 'modules' => ['clients', 'news', 'sales_pipeline', 'projects', 'time_tracking', 'project_operations', 'sales', 'inventory', 'invoices', 'accounting', 'bank', 'organization_structure', 'document_management', 'construction', 'subcontracting', 'estimating', 'equipment', 'site_safety_quality', 'drawings', 'planning']],
         'projects_invoicing' => ['label' => 'Projects and invoicing', 'modules' => ['clients', 'news', 'sales_pipeline', 'projects', 'time_tracking', 'project_operations', 'invoices']],
         'sales_inventory' => ['label' => 'Sales and inventory', 'modules' => ['clients', 'sales_pipeline', 'sales', 'inventory', 'invoices', 'accounting', 'bank']],
         'documents' => ['label' => 'Document management only', 'modules' => ['news', 'organization_structure', 'document_management']],
-        'construction' => ['label' => 'Construction contractor', 'modules' => ['clients', 'news', 'sales_pipeline', 'projects', 'time_tracking', 'project_operations', 'sales', 'inventory', 'invoices', 'accounting', 'bank', 'construction', 'subcontracting']],
+        'construction' => ['label' => 'Construction contractor', 'modules' => ['clients', 'news', 'sales_pipeline', 'projects', 'time_tracking', 'project_operations', 'sales', 'inventory', 'invoices', 'accounting', 'bank', 'construction', 'subcontracting', 'estimating', 'equipment', 'site_safety_quality', 'drawings', 'planning']],
     ];
 
     /**

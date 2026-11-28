@@ -5,6 +5,7 @@ namespace App\Service\Construction;
 use App\Entity\PayableBill;
 use App\Entity\SubcontractClaim;
 use App\Entity\User;
+use App\Repository\BackChargeRepository;
 use App\Repository\PayableBillRepository;
 use App\Service\FinancePostingService;
 use Doctrine\DBAL\LockMode;
@@ -24,6 +25,8 @@ final class SubcontractPayables
         private readonly SubcontractCompliance $compliance,
         private readonly ContractService $contracts,
         private readonly FinancePostingService $postingService,
+        private readonly ConstructionLedger $ledger,
+        private readonly BackChargeRepository $backCharges,
         private readonly EntityManagerInterface $entityManager,
         #[Autowire(service: 'monolog.logger.audit')] private readonly LoggerInterface $auditLogger,
     ) {
@@ -47,6 +50,9 @@ final class SubcontractPayables
         }
         $billDate = $this->contracts->date($input['bill_date'] ?? null, 'Bill date');
         $dueDate = $this->contracts->optionalDate($input['due_date'] ?? null, 'Due date');
+        if ($dueDate === null && $agreement->getPaymentTermsDays() !== null) {
+            $dueDate = $billDate->modify(sprintf('+%d days', $agreement->getPaymentTermsDays()));
+        }
         if ($dueDate !== null && $dueDate < $billDate) {
             throw ConstructionRefused::invalid('The due date must be on or after the bill date.');
         }
@@ -58,9 +64,19 @@ final class SubcontractPayables
         } catch (\DomainException $exception) {
             throw new ConstructionRefused($exception->getMessage());
         }
-        $amount = (int) $claim->getNetPayableMinor();
+        // Open back-charges come off this bill, oldest first, as far as the net payable covers them.
+        $net = (int) $claim->getNetPayableMinor();
+        $deducted = [];
+        $deductedMinor = 0;
+        foreach ($this->backCharges->findBy(['agreement' => $agreement, 'status' => 'open'], ['chargedOn' => 'ASC', 'id' => 'ASC']) as $charge) {
+            if ($deductedMinor + $charge->getAmountMinor() < $net) {
+                $deducted[] = $charge;
+                $deductedMinor += $charge->getAmountMinor();
+            }
+        }
+        $amount = $net - $deductedMinor;
         $bill = new PayableBill($vendor, $reference, $agreement->getCurrency(), $amount, $billDate, $dueDate);
-        $this->postingService->runAtomically(function () use ($bill, $claim, $billDate, $amount, $agreement): void {
+        $this->postingService->runAtomically(function () use ($bill, $claim, $billDate, $amount, $agreement, $deducted): void {
             $this->entityManager->refresh($claim, LockMode::PESSIMISTIC_WRITE);
             if (!$claim->awaitsPayable()) {
                 throw new ConstructionRefused('This claim has just been billed.');
@@ -68,13 +84,17 @@ final class SubcontractPayables
             $this->entityManager->persist($bill);
             $this->entityManager->flush();
             $claim->billAs($bill);
+            foreach ($deducted as $charge) {
+                $charge->deductFrom($bill);
+            }
             $this->entityManager->flush();
             $this->postingService->post('vendor_bill', (int) $bill->getId(), $billDate, $bill->getCurrency(), sprintf('Subcontract %s claim %d', $agreement->getReference(), $claim->getNumber()), [
-                ['role' => 'project_expense', 'debit_minor' => $amount, 'credit_minor' => 0, 'memo' => 'Subcontractor claim, net of retention'],
+                ['role' => 'project_expense', 'debit_minor' => $amount, 'credit_minor' => 0, 'memo' => $deducted === [] ? 'Subcontractor claim, net of retention' : 'Subcontractor claim, net of retention and back-charges'],
                 ['role' => 'accounts_payable', 'debit_minor' => 0, 'credit_minor' => $amount, 'memo' => 'Subcontractor payable'],
             ]);
+            $this->ledger->postClaimRetention($claim, $billDate);
         });
-        $this->auditLogger->info('Subcontractor claim billed.', ['claim_id' => $claim->getId(), 'payable_bill_id' => $bill->getId(), 'amount_minor' => $amount, 'actor' => $actor->getUserIdentifier()]);
+        $this->auditLogger->info('Subcontractor claim billed.', ['claim_id' => $claim->getId(), 'payable_bill_id' => $bill->getId(), 'amount_minor' => $amount, 'back_charges_minor' => $deductedMinor, 'actor' => $actor->getUserIdentifier()]);
 
         return $bill;
     }

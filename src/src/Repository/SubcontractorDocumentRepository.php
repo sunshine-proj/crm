@@ -18,12 +18,18 @@ class SubcontractorDocumentRepository extends ServiceEntityRepository
         return $this->findBy(['supplier' => $supplier], ['validUntil' => 'DESC', 'id' => 'DESC']);
     }
 
-    /** @return array<string, SubcontractorDocument> the document of each kind that is valid longest */
+    /**
+     * @return array<string, SubcontractorDocument> per kind, the accepted document valid longest; without one, the
+     *                                              newest waiting for review or rejected
+     */
     public function latestByKind(Supplier $supplier): array
     {
         $latest = [];
         foreach ($this->findForSupplier($supplier) as $document) {
-            $latest[$document->getKind()] ??= $document;
+            $current = $latest[$document->getKind()] ?? null;
+            if ($current === null || ($current->getReviewStatus() !== 'accepted' && $document->getReviewStatus() === 'accepted')) {
+                $latest[$document->getKind()] = $document;
+            }
         }
 
         return $latest;

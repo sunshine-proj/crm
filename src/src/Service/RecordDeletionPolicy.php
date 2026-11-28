@@ -7,6 +7,13 @@ use App\Entity\Project;
 use App\Repository\ConstructionContractRepository;
 use App\Repository\ExpenseRepository;
 use App\Repository\CrewTimesheetRepository;
+use App\Repository\DelayEventRepository;
+use App\Repository\DrawingRepository;
+use App\Repository\IncidentRepository;
+use App\Repository\SafetyRecordRepository;
+use App\Repository\WarrantyClaimRepository;
+use App\Repository\InspectionRepository;
+use App\Repository\EquipmentUsageRepository;
 use App\Repository\PunchItemRepository;
 use App\Repository\RfiRepository;
 use App\Repository\SiteDiaryEntryRepository;
@@ -32,6 +39,13 @@ final class RecordDeletionPolicy
         private readonly RfiRepository $rfis,
         private readonly PunchItemRepository $punchItems,
         private readonly CrewTimesheetRepository $crewSheets,
+        private readonly SafetyRecordRepository $safetyRecords,
+        private readonly IncidentRepository $incidents,
+        private readonly InspectionRepository $inspections,
+        private readonly WarrantyClaimRepository $warrantyClaims,
+        private readonly EquipmentUsageRepository $equipmentUsage,
+        private readonly DrawingRepository $drawings,
+        private readonly DelayEventRepository $delays,
     ) {
     }
 
@@ -48,6 +62,13 @@ final class RecordDeletionPolicy
             'RFIs' => $this->rfis->count(['project' => $project]),
             'punch items' => $this->punchItems->count(['project' => $project]),
             'crew sheets' => $this->crewSheets->count(['project' => $project]),
+            'safety records' => $this->safetyRecords->count(['project' => $project]),
+            'incidents' => $this->incidents->count(['project' => $project]),
+            'inspections' => $this->inspections->count(['project' => $project]),
+            'warranty claims' => $this->warrantyClaims->count(['project' => $project]),
+            'equipment usage' => $this->equipmentUsage->count(['project' => $project]),
+            'drawings' => $this->drawings->count(['project' => $project]),
+            'delays' => $this->delays->count(['project' => $project]),
         ]);
     }
 

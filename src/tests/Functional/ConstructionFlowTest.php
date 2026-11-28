@@ -20,7 +20,7 @@ final class ConstructionFlowTest extends ApiTestCase
     {
         parent::setUp();
         $entityManager = static::getContainer()->get(EntityManagerInterface::class);
-        foreach (['qs' => ['ROLE_QUANTITY_SURVEYOR'], 'qs2' => ['ROLE_QUANTITY_SURVEYOR'], 'site' => ['ROLE_SITE_MANAGER']] as $name => $roles) {
+        foreach (['qs' => ['ROLE_QUANTITY_SURVEYOR'], 'qs2' => ['ROLE_QUANTITY_SURVEYOR'], 'site' => ['ROLE_SITE_MANAGER'], 'hse' => ['ROLE_HSE']] as $name => $roles) {
             $user = (new User())->setEmail($name.'@example.test')->setPasswordHash('x')->setRoles($roles);
             $entityManager->persist($user);
             $this->users[$name] = $user;
@@ -123,6 +123,11 @@ final class ConstructionFlowTest extends ApiTestCase
         self::assertInvalid($this->callAs('qs', 'PUT', "/api/construction/expenses/{$expenses[1]}/cost-code", json_encode(['cost_code_id' => 999])));
         $allocations = $this->call('qs', 'GET', "/api/construction/projects/$project/allocations");
         self::assertSame([$ground], array_column($allocations['tasks'], 'cost_code_id'));
+        // The finance profitability report splits the same approved cost by cost code; costs stay finance-only.
+        self::assertSame(403, $this->callAs('qs', 'GET', "/api/operations/projects/$project/profitability?currency=EUR"));
+        $profitability = $this->call('finance', 'GET', "/api/operations/projects/$project/profitability?currency=EUR");
+        self::assertSame([['01', '80.00', '0.00', '80.00'], ['02', '0.00', '25.00', '25.00'], [null, '0.00', '10.00', '10.00']], array_map(static fn (array $row): array => [$row['code'], $row['labor_cost'], $row['expense_cost'], $row['total_cost']], $profitability['cost_codes']));
+        self::assertSame(['115.00', 'Unallocated'], [$profitability['total_cost'], $profitability['cost_codes'][2]['name']]);
         self::assertSame([null, $frame], array_column($allocations['expenses'], 'cost_code_id'), 'newest first');
 
         // Change orders: four eyes, approval adds a contract item and a budget adjustment.
@@ -622,5 +627,491 @@ final class ConstructionFlowTest extends ApiTestCase
         self::assertCount(2, $all['projects']);
         self::assertSame([['EUR', '1200.00', '1200.00']], array_map(static fn (array $total): array => [$total['currency'], $total['contract'], $total['backlog']], $all['totals']));
     }
-}
 
+    public function test_equipment_register_usage_costs_and_reminders(): void
+    {
+        $this->enable('construction', 'equipment');
+        $project = $this->contractProject();
+        $code = $this->costCode($project, '05', '5000.00');
+        $hireCo = $this->call('admin', 'POST', '/api/inventory/suppliers', ['code' => 'HIRE', 'name' => 'Plant Hire Ltd'], 201)['id'];
+
+        self::assertSame(403, $this->callAs('qs', 'POST', '/api/equipment', '{}'));
+        $excavator = $this->call('site', 'POST', '/api/equipment', ['code' => 'EX-01', 'name' => '13 t excavator', 'category' => 'Earthmoving', 'ownership' => 'owned', 'currency' => 'EUR', 'charge_rate' => '65.00', 'meter_hours' => '1200.0', 'inspection_valid_until' => '2026-12-05', 'next_service_date' => '2026-12-01', 'responsible_id' => $this->users['site']->getId()], 201);
+        self::assertSame(['available', '1200.0', '65.00'], [$excavator['status'], $excavator['meter_hours'], $excavator['charge_rate']]);
+        self::assertInvalid($this->callAs('site', 'POST', '/api/equipment', json_encode(['code' => 'CR-01', 'name' => 'Crane', 'category' => 'Lifting', 'ownership' => 'hired', 'currency' => 'EUR', 'charge_rate' => '120.00'])), 'hired equipment needs hire terms');
+        $crane = $this->call('site', 'POST', '/api/equipment', ['code' => 'CR-01', 'name' => 'Mobile crane', 'category' => 'Lifting', 'ownership' => 'hired', 'currency' => 'EUR', 'charge_rate' => '120.00', 'hire_supplier_id' => $hireCo, 'hire_rate' => '850.00', 'on_hire_date' => '2026-11-01', 'planned_off_hire_date' => '2026-11-20', 'responsible_id' => $this->users['site']->getId()], 201);
+        self::assertSame(409, $this->callAs('site', 'POST', '/api/equipment', json_encode(['code' => 'EX-01', 'name' => 'x', 'category' => 'y', 'ownership' => 'owned', 'currency' => 'EUR', 'charge_rate' => '1.00'])));
+        $this->call('site', 'POST', '/api/equipment/'.$excavator['id'].'/assign', ['project_id' => $project]);
+        self::assertSame(['on_project', $project], [$this->call('user', 'GET', "/api/equipment?project_id=$project")[0]['status'], $this->json()[0]['project_id']]);
+
+        $usage = '/api/equipment/'.$excavator['id'].'/usage';
+        self::assertSame(403, $this->callAs('user', 'POST', $usage, json_encode(['project_id' => $project, 'work_date' => '2026-11-02', 'hours' => '7.5'])));
+        self::assertInvalid($this->callAs('site', 'POST', $usage, json_encode(['project_id' => $project, 'work_date' => '2026-11-02', 'hours' => '25'])));
+        self::assertInvalid($this->callAs('site', 'POST', $usage, json_encode(['project_id' => $project, 'work_date' => '2026-11-02', 'hours' => '7.5', 'meter_hours' => '1100.0'])), 'meters never go backwards');
+        $logged = $this->call('manager', 'POST', $usage, ['project_id' => $project, 'cost_code_id' => $code, 'work_date' => '2026-11-02', 'hours' => '7.5', 'meter_hours' => '1207.5', 'note' => 'Bulk dig'], 201);
+        self::assertSame(['487.50', '7.5'], [$logged['charge'], $logged['hours']], '7.5 h at 65.00');
+        $this->call('site', 'POST', '/api/equipment/'.$crane['id'].'/usage', ['project_id' => $project, 'work_date' => '2026-11-03', 'hours' => '2'], 201);
+        self::assertCount(2, $this->call('user', 'GET', "/api/equipment/projects/$project/usage"));
+
+        self::assertSame(403, $this->callAs('user', 'GET', '/api/equipment/'.$excavator['id'].'/costs'));
+        self::assertInvalid($this->callAs('site', 'POST', '/api/equipment/'.$excavator['id'].'/costs', json_encode(['kind' => 'fuel', 'cost_date' => '2026-11-02', 'amount' => '0', 'description' => 'Diesel'])));
+        $this->call('site', 'POST', '/api/equipment/'.$excavator['id'].'/costs', ['kind' => 'fuel', 'cost_date' => '2026-11-02', 'amount' => '112.40', 'description' => 'Diesel 80 l', 'project_id' => $project, 'cost_code_id' => $code], 201);
+        $this->call('site', 'POST', '/api/equipment/'.$excavator['id'].'/costs', ['kind' => 'repair', 'cost_date' => '2026-11-04', 'amount' => '300.00', 'description' => 'Hydraulic hose (yard)'], 201);
+        $report = $this->call('qs', 'GET', "/api/construction/projects/$project/cost-report");
+        // On 05: 487.50 usage + 112.40 fuel; the crane's 240.00 has no cost code; the yard repair is not a project cost.
+        self::assertSame('599.90', $report['rows'][0]['actual_equipment']);
+        self::assertSame('240.00', $report['rows'][1]['actual_equipment']);
+
+        // Off-hire, retire, and reminders for service, inspection and an overrun hire.
+        self::assertSame(409, $this->callAs('site', 'POST', '/api/equipment/'.$excavator['id'].'/off-hire', '{"off_hire_date":"2026-11-25"}'), 'owned equipment is not hired');
+        static::getContainer()->get(\App\Service\ReminderGenerator::class)->run(new \DateTimeImmutable('2026-11-25 08:00'));
+        $messages = array_map(static fn ($note): string => $note->getMessage(), static::getContainer()->get(\App\Repository\NotificationRepository::class)->findBy(['user' => $this->users['site']->getId()], ['id' => 'ASC']));
+        self::assertSame(['Service of EX-01 13 t excavator is due on 2026-12-01.', 'Inspection certificate of EX-01 13 t excavator is due on 2026-12-05.', 'Planned off-hire of CR-01 Mobile crane was due on 2026-11-20; the machine is still on hire.'], $messages);
+        self::assertTrue($this->call('user', 'GET', '/api/equipment')[0]['hire_overrun']);
+        self::assertSame(409, $this->callAs('site', 'POST', '/api/equipment/'.$crane['id'].'/retire'), 'off-hire before retiring');
+        self::assertSame('off_hired', $this->call('site', 'POST', '/api/equipment/'.$crane['id'].'/off-hire', ['off_hire_date' => '2026-11-25'])['status']);
+        self::assertSame(409, $this->callAs('site', 'POST', '/api/equipment/'.$crane['id'].'/assign', json_encode(['project_id' => $project])));
+        self::assertSame('retired', $this->call('site', 'POST', '/api/equipment/'.$excavator['id'].'/retire')['status']);
+        self::assertSame(['CR-01'], array_column($this->call('user', 'GET', '/api/equipment'), 'code'));
+        self::assertSame(409, $this->callAs('site', 'POST', $usage, json_encode(['project_id' => $project, 'work_date' => '2026-11-26', 'hours' => '1'])));
+        self::assertSame(404, $this->callAs('site', 'PUT', '/api/equipment/999', '{}'));
+    }
+
+    public function test_safety_register_incidents_inspections_and_warranty(): void
+    {
+        $this->enable('construction', 'site_safety_quality');
+        $project = $this->createClientAndProject(['manager_id' => $this->users['manager']->getId()])['project'];
+        $records = "/api/safety/projects/$project/records";
+
+        // Inductions, toolbox talks and permits: safety officers and the site team.
+        self::assertSame(403, $this->callAs('user', 'POST', $records, '{"kind":"induction","record_date":"2026-11-02","subject":"A. Worker"}'));
+        $this->call('hse', 'POST', $records, ['kind' => 'induction', 'record_date' => '2026-11-02', 'subject' => 'A. Worker', 'party' => 'Steel Co'], 201);
+        self::assertInvalid($this->callAs('site', 'POST', $records, '{"kind":"toolbox_talk","record_date":"2026-11-03","subject":"Ladders","attendees":[]}'));
+        self::assertSame(['A. Worker', 'B. Worker'], $this->call('site', 'POST', $records, ['kind' => 'toolbox_talk', 'record_date' => '2026-11-03', 'subject' => 'Ladders', 'attendees' => ['A. Worker', ' B. Worker ', 'A. Worker']], 201)['attendees']);
+        self::assertInvalid($this->callAs('site', 'POST', $records, json_encode(['kind' => 'permit', 'permit_type' => 'hot_work', 'subject' => 'Welding', 'location' => 'Roof', 'party' => 'Steel Co', 'valid_from' => '2026-11-04T08:00', 'valid_until' => '2026-11-14T08:00'])), 'permits last up to a week');
+        $permit = $this->call('manager', 'POST', $records, ['kind' => 'permit', 'permit_type' => 'hot_work', 'subject' => 'Welding brackets', 'location' => 'Roof', 'party' => 'Steel Co', 'valid_from' => '2026-11-04T08:00', 'valid_until' => '2026-11-04T17:00'], 201);
+        self::assertSame(['issued', 'hot_work'], [$permit['status'], $permit['permit_type']]);
+        self::assertInvalid($this->callAs('site', 'POST', '/api/safety/records/'.$permit['id'].'/close', '{"outcome":"closed"}'));
+        self::assertSame('closed', $this->call('site', 'POST', '/api/safety/records/'.$permit['id'].'/close', ['outcome' => 'closed', 'note' => 'Fire watch 60 min, area clear'])['status']);
+        self::assertSame(409, $this->callAs('site', 'POST', '/api/safety/records/'.$permit['id'].'/close', '{"outcome":"cancelled","note":"x"}'));
+        self::assertCount(1, $this->call('user', 'GET', "$records?kind=permit")['items']);
+
+        // Incidents: anyone reports; investigation, actions and closing by the safety team.
+        $incidents = "/api/safety/projects/$project/incidents";
+        self::assertInvalid($this->callAs('user', 'POST', $incidents, '{"kind":"near_miss","severity":"first_aid","occurred_at":"2026-11-05T10:30","location":"Scaffold","description":"Dropped clamp"}'), 'a near miss has no injury');
+        $incident = $this->call('user', 'POST', $incidents, ['kind' => 'near_miss', 'occurred_at' => '2026-11-05T10:30', 'location' => 'Scaffold level 3', 'description' => 'Clamp dropped past the toe board'], 201);
+        self::assertSame(['INC-001', 'open', 'user@example.test'], [$incident['reference'], $incident['status'], $incident['reported_by']]);
+        $act = '/api/safety/incidents/'.$incident['id'].'/actions';
+        self::assertSame(403, $this->callAs('user', 'POST', $act, '{"action":"investigate","root_cause":"x"}'));
+        self::assertSame(409, $this->callAs('hse', 'POST', $act, '{"action":"close"}'), 'investigate first');
+        $this->call('hse', 'POST', $act, ['action' => 'investigate', 'root_cause' => 'Toe board missing at bay 4', 'findings' => 'Inspection gap after the weekend']);
+        $withAction = $this->call('hse', 'POST', $act, ['action' => 'add_action', 'description' => 'Fit toe boards and re-inspect', 'assignee_id' => $this->users['user']->getId(), 'due_date' => '2026-11-06']);
+        self::assertSame(409, $this->callAs('hse', 'POST', $act, '{"action":"close"}'), 'open actions block closing');
+        self::assertCount(1, $this->call('user', 'GET', '/api/safety/my-actions'));
+        $actionId = $withAction['actions'][0]['id'];
+        static::getContainer()->get(\App\Service\ReminderGenerator::class)->run(new \DateTimeImmutable('2026-11-08 08:00'));
+        self::assertContains('safety_action', array_column($this->call('user', 'GET', '/api/notifications')['items'], 'subject_type'), 'overdue actions remind the assignee');
+        self::assertSame(403, $this->callAs('qs', 'POST', "/api/safety/corrective-actions/$actionId/complete", '{"note":"done"}'));
+        $this->call('user', 'POST', "/api/safety/corrective-actions/$actionId/complete", ['note' => 'Toe boards fitted, bay 4 re-inspected']);
+        self::assertSame('closed', $this->call('hse', 'POST', $act, ['action' => 'close'])['status']);
+
+        // Checklists and inspections; failed quality checks raise punch items.
+        self::assertSame(403, $this->callAs('site', 'POST', '/api/safety/templates', '{}'));
+        $template = $this->call('hse', 'POST', '/api/safety/templates', ['name' => 'Rebar before pour', 'discipline' => 'quality', 'stage' => 'Concrete', 'questions' => ['Cover spacers in place', 'Laps as drawn', ' ']], 201);
+        self::assertSame(['Cover spacers in place', 'Laps as drawn'], $template['questions']);
+        $inspection = $this->call('site', 'POST', "/api/safety/projects/$project/inspections", ['template_id' => $template['id'], 'location' => 'Slab level 2, bay C', 'inspection_date' => '2026-11-06'], 201);
+        $uri = '/api/safety/inspections/'.$inspection['id'];
+        self::assertSame(409, $this->callAs('site', 'PUT', $uri, json_encode(['answers' => [['index' => 0, 'result' => 'pass']], 'signed_by' => 'S. Manager'])), 'every question must be answered');
+        self::assertSame(409, $this->callAs('site', 'PUT', $uri, json_encode(['answers' => [['index' => 0, 'result' => 'pass'], ['index' => 1, 'result' => 'fail']], 'signed_by' => 'S. Manager'])), 'failures need a note');
+        $done = $this->call('site', 'PUT', $uri, ['answers' => [['index' => 0, 'result' => 'pass'], ['index' => 1, 'result' => 'fail', 'note' => 'Laps 300 short at grid 4']], 'signed_by' => 'S. Manager', 'raise_defects' => true]);
+        self::assertSame(['completed', 1, ['D-001']], [$done['status'], $done['failed'], $done['raised_defects']]);
+        self::assertSame(409, $this->callAs('site', 'PUT', $uri, json_encode(['answers' => [['index' => 0, 'result' => 'fail', 'note' => 'x']]])));
+        $punch = $this->call('user', 'GET', "/api/construction/projects/$project/punch-items")['items'][0];
+        self::assertSame(['Laps as drawn', 'Slab level 2, bay C'], [$punch['title'], $punch['location']]);
+
+        $report = $this->call('user', 'GET', "/api/safety/projects/$project/report");
+        self::assertSame([1, 0, ['near_miss' => 1]], [$report['incidents']['total'], $report['incidents']['open'], $report['incidents']['by_kind']]);
+        self::assertSame([1, 1, 1, 1, 0], [$report['inspections']['completed'], $report['inspections']['failed_checks'], $report['inductions'], $report['toolbox_talks'], $report['live_permits']]);
+        self::assertSame([['responsible' => 'Own team', 'open' => 1, 'overdue' => 0]], $report['open_defects_by_responsible']);
+
+        // Warranty claims after handover.
+        $warranty = "/api/construction/projects/$project/warranty-claims";
+        self::assertSame(403, $this->callAs('user', 'POST', $warranty, '{}'));
+        $claim = $this->call('site', 'POST', $warranty, ['reported_on' => '2027-02-01', 'reported_by' => 'Client facilities', 'location' => 'Roof outlet', 'description' => 'Leak after heavy rain'], 201);
+        self::assertSame(['WC-001', 'open', 'Own team'], [$claim['reference'], $claim['status'], $claim['responsible']]);
+        $act = '/api/construction/warranty-claims/'.$claim['id'].'/actions';
+        self::assertSame(409, $this->callAs('site', 'POST', $act, '{"action":"fix","fixed_on":"2027-02-03","resolution":"x"}'), 'accept first');
+        self::assertInvalid($this->callAs('site', 'POST', $act, '{"action":"reject"}'), 'a rejection needs a reason');
+        $this->call('qs', 'POST', $act, ['action' => 'accept']);
+        $fixed = $this->call('site', 'POST', $act, ['action' => 'fix', 'fixed_on' => '2027-02-03', 'resolution' => 'Outlet resealed', 'remedy_cost' => '180.00']);
+        self::assertSame(['fixed', '180.00'], [$fixed['status'], $fixed['remedy_cost']]);
+        self::assertSame(409, $this->callAs('user', 'DELETE', "/api/projects/$project"));
+    }
+
+    /** @param array<string, string> $fields */
+    private function upload(string $as, string $uri, ?string $content, string $name, array $fields = []): int
+    {
+        static::ensureKernelShutdown();
+        $this->client = static::createClient();
+        $this->client->loginUser(static::getContainer()->get(EntityManagerInterface::class)->find(User::class, $this->users[$as]->getId()), 'api');
+        $files = [];
+        if ($content !== null) {
+            $path = tempnam(sys_get_temp_dir(), 'upl');
+            file_put_contents($path, $content);
+            $files['file'] = new \Symfony\Component\HttpFoundation\File\UploadedFile($path, $name, null, null, true);
+        }
+        $this->client->request('POST', $uri, $fields, $files);
+        $this->lastBody = (string) $this->client->getResponse()->getContent();
+
+        return $this->client->getResponse()->getStatusCode();
+    }
+
+    public function test_drawings_transmittals_approvals_submittals_photos_and_handover(): void
+    {
+        $this->enable('construction', 'drawings');
+        $project = $this->contractProject();
+        $pdf = "%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+        $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
+
+        self::assertSame(403, $this->callAs('user', 'POST', "/api/construction/projects/$project/drawings", '{"number":"A-101","title":"Plan","discipline":"architectural"}'));
+        self::assertInvalid($this->callAs('site', 'POST', "/api/construction/projects/$project/drawings", '{"number":"A-101","title":"Plan","discipline":"poetry"}'));
+        $drawing = $this->call('site', 'POST', "/api/construction/projects/$project/drawings", ['number' => 'A-101', 'title' => 'Ground floor plan', 'discipline' => 'architectural'], 201)['id'];
+        self::assertSame(409, $this->callAs('site', 'POST', "/api/construction/projects/$project/drawings", '{"number":"A-101","title":"Again","discipline":"architectural"}'));
+        $revisions = "/api/construction/drawings/$drawing/revisions";
+        self::assertInvalid($this->upload('site', $revisions, null, 'x.pdf', ['revision' => 'A', 'status' => 'preliminary', 'issued_on' => '2026-10-01']));
+        self::assertInvalid($this->upload('site', $revisions, 'MZ binary', 'x.exe', ['revision' => 'A', 'status' => 'preliminary', 'issued_on' => '2026-10-01']), 'unsupported file types are refused');
+        self::assertSame(201, $this->upload('site', $revisions, $pdf, 'A-101.pdf', ['revision' => 'A', 'status' => 'preliminary', 'issued_on' => '2026-10-01']), $this->lastBody);
+        $revA = $this->json();
+        self::assertSame(409, $this->upload('site', $revisions, $pdf, 'A-101.pdf', ['revision' => 'A', 'status' => 'for_construction', 'issued_on' => '2026-10-05']));
+        self::assertSame(201, $this->upload('qs', $revisions, $pdf, 'A-101 rev B.pdf', ['revision' => 'B', 'status' => 'for_construction', 'issued_on' => '2026-10-15']), $this->lastBody);
+        $revB = $this->json();
+        $list = $this->call('user', 'GET', "/api/construction/projects/$project/drawings");
+        self::assertSame(['B', 'for_construction'], [$list['items'][0]['current']['revision'], $list['items'][0]['current']['status']], 'the latest revision is current');
+        self::assertCount(2, $this->call('user', 'GET', "/api/construction/projects/$project/drawings?all_revisions=1")['items'][0]['revisions']);
+        self::assertSame(200, $this->callAs('user', 'GET', '/api/construction/files/'.$revB['file']['id']));
+        self::assertSame('application/pdf', $this->client->getResponse()->headers->get('Content-Type'));
+
+        // Transmittals and acknowledgement.
+        $tr = $this->call('site', 'POST', "/api/construction/projects/$project/transmittals", ['recipient' => 'Steel Co', 'purpose' => 'for_construction', 'sent_on' => '2026-10-16', 'revision_ids' => [$revB['id']]], 201);
+        self::assertSame(['TR-001', 'B'], [$tr['reference'], $tr['revisions'][0]['revision']]);
+        self::assertInvalid($this->callAs('site', 'POST', '/api/construction/transmittals/'.$tr['id'].'/acknowledge', '{"acknowledged_on":"2026-10-10","acknowledged_by":"J. Smith"}'), 'not before it was sent');
+        self::assertSame('J. Smith', $this->call('site', 'POST', '/api/construction/transmittals/'.$tr['id'].'/acknowledge', ['acknowledged_on' => '2026-10-17', 'acknowledged_by' => 'J. Smith'])['acknowledged_by']);
+        self::assertSame(409, $this->callAs('site', 'POST', '/api/construction/transmittals/'.$tr['id'].'/acknowledge', '{"acknowledged_on":"2026-10-18","acknowledged_by":"x"}'));
+
+        // Authority approvals with reminders; submittals in revisions.
+        $permit = $this->call('site', 'POST', "/api/construction/projects/$project/authority-approvals", ['kind' => 'building_permit', 'title' => 'Building permit', 'authority' => 'City planning office', 'reference' => 'BP-2026-114', 'due_date' => '2026-11-20'], 201);
+        $inspection = $this->call('site', 'POST', "/api/construction/projects/$project/authority-approvals", ['kind' => 'inspection', 'title' => 'Foundation inspection', 'authority' => 'Building control', 'due_date' => '2026-11-10'], 201);
+        self::assertInvalid($this->callAs('site', 'POST', '/api/construction/authority-approvals/'.$inspection['id'].'/decision', '{"outcome":"granted","decided_on":"2026-11-10"}'), 'inspections pass or fail');
+        self::assertInvalid($this->callAs('site', 'POST', '/api/construction/authority-approvals/'.$inspection['id'].'/decision', '{"outcome":"failed","decided_on":"2026-11-10"}'), 'failures need the reasons');
+        self::assertSame('passed', $this->call('site', 'POST', '/api/construction/authority-approvals/'.$inspection['id'].'/decision', ['outcome' => 'passed', 'decided_on' => '2026-11-10'])['status']);
+        $sub = $this->call('qs', 'POST', "/api/construction/projects/$project/submittals", ['title' => 'Curtain wall shop drawings', 'kind' => 'shop_drawing', 'due_date' => '2026-11-12'], 201);
+        self::assertSame(['SUB-001', 1, 'submitted'], [$sub['reference'], $sub['revision'], $sub['status']]);
+        self::assertSame(200, $this->upload('qs', '/api/construction/submittals/'.$sub['id'].'/file', $pdf, 'CW-shop.pdf'), $this->lastBody);
+        $act = '/api/construction/submittals/'.$sub['id'].'/actions';
+        self::assertInvalid($this->callAs('site', 'POST', $act, '{"action":"review","status":"revise_resubmit"}'));
+        $this->call('site', 'POST', $act, ['action' => 'review', 'status' => 'revise_resubmit', 'comment' => 'Show bracket fixings']);
+        $resubmitted = $this->call('qs', 'POST', $act, ['action' => 'resubmit', 'due_date' => '2026-11-26']);
+        self::assertSame([2, 'submitted', null], [$resubmitted['revision'], $resubmitted['status'], $resubmitted['file']]);
+        $this->upload('qs', '/api/construction/submittals/'.$sub['id'].'/file', $pdf, 'CW-shop rev 2.pdf');
+        $approved = $this->call('site', 'POST', $act, ['action' => 'review', 'status' => 'approved']);
+        self::assertSame(['approved', 2], [$approved['status'], count($approved['history'])]);
+        static::getContainer()->get(\App\Service\ReminderGenerator::class)->run(new \DateTimeImmutable('2026-11-18 08:00'));
+        self::assertContains('authority', array_column($this->call('site', 'GET', '/api/notifications')['items'], 'subject_type'), 'a pending permit reminds before its due date');
+
+        // RFIs reference drawings; punch items are pinned on them and carry photos.
+        $rfi = $this->call('qs', 'POST', "/api/construction/projects/$project/rfis", ['subject' => 'Door width', 'question' => 'D12 width?', 'addressed_to' => 'Architect', 'due_date' => '2026-11-20', 'drawing_id' => $drawing], 201);
+        self::assertSame('A-101', $rfi['drawing_number']);
+        self::assertInvalid($this->callAs('site', 'POST', "/api/construction/projects/$project/punch-items", json_encode(['title' => 'Chipped frame', 'location' => 'D12', 'drawing_id' => $drawing, 'pin_x' => '120'])));
+        $item = $this->call('site', 'POST', "/api/construction/projects/$project/punch-items", ['title' => 'Chipped frame', 'location' => 'Door D12', 'drawing_id' => $drawing, 'pin_x' => '37.5', 'pin_y' => '62.25'], 201);
+        self::assertSame(['A-101', '37.50', '62.25'], [$item['drawing_number'], $item['pin_x'], $item['pin_y']]);
+        $photos = "/api/construction/projects/$project/photos";
+        self::assertInvalid($this->upload('site', $photos, $pdf, 'x.pdf', ['subject_type' => 'punch_item', 'subject_id' => (string) $item['id']]), 'photos are images');
+        self::assertSame(404, $this->upload('site', $photos, $png, 'x.png', ['subject_type' => 'punch_item', 'subject_id' => '999']));
+        self::assertSame(403, $this->upload('user', $photos, $png, 'x.png', ['subject_type' => 'punch_item', 'subject_id' => (string) $item['id']]));
+        self::assertSame(201, $this->upload('site', $photos, $png, 'frame.png', ['subject_type' => 'punch_item', 'subject_id' => (string) $item['id'], 'caption' => 'Left jamb', 'taken_at' => '2026-11-18T09:15', 'latitude' => '52.370216', 'longitude' => '4.895168']), $this->lastBody);
+        $photo = $this->json();
+        self::assertSame(['image/png', '52.370216', '4.895168', 'Left jamb'], [$photo['mime_type'], $photo['latitude'], $photo['longitude'], $photo['caption']]);
+        self::assertCount(1, $this->call('user', 'GET', "$photos?subject_type=punch_item&subject_id=".$item['id']));
+
+        // Handover: only as-built revisions go in, with a manifest listing what is missing.
+        self::assertSame(201, $this->upload('site', $revisions, $pdf, 'A-101 as built.pdf', ['revision' => 'C', 'status' => 'as_built', 'issued_on' => '2027-01-10']));
+        $second = $this->call('site', 'POST', "/api/construction/projects/$project/drawings", ['number' => 'S-201', 'title' => '=Foundation', 'discipline' => 'structural'], 201)['id'];
+        self::assertSame(200, $this->callAs('user', 'GET', "/api/construction/projects/$project/handover-package"));
+        self::assertSame('application/zip', $this->client->getResponse()->headers->get('Content-Type'));
+        $zip = $this->lastBody;
+        self::assertStringStartsWith("PK\x03\x04", $zip);
+        self::assertStringContainsString('as-built/A-101 rev C - A-101 as built.pdf', $zip);
+        self::assertStringContainsString('approved-submittals/SUB-001 rev 2 - CW-shop rev 2.pdf', $zip);
+        self::assertStringContainsString("S-201,'=Foundation,structural,,\"no revision\",,\"NOT INCLUDED: no as-built revision\",", $zip, 'formula-like cells are quoted');
+        self::assertStringEndsWith("\x00\x00", $zip, 'the end-of-central-directory record closes the archive');
+        unset($second, $revA, $permit);
+    }
+
+    public function test_planning_schedule_baseline_look_ahead_resources_and_delays(): void
+    {
+        $this->enable('construction', 'planning', 'equipment', 'drawings');
+        $project = $this->contractProject();
+        $task = fn (string $title, string $start, string $end): int => $this->call('user', 'POST', '/api/tasks', ['title' => $title, 'description' => 'd', 'project_id' => $project, 'start_datetime' => $start.'T08:00:00+00:00', 'end_datetime' => $end.'T17:00:00+00:00'], 201)['id'];
+        $dig = $task('Excavate', '2026-12-01', '2026-12-05');
+        $pour = $task('Pour foundations', '2026-12-06', '2026-12-08');
+        $drain = $task('Drainage', '2026-12-06', '2026-12-06');
+        $walls = $task('Walls', '2026-12-09', '2026-12-10');
+        $this->call('user', 'PUT', "/api/tasks/$pour/dependencies", ['depends_on_ids' => [$dig]]);
+        $this->call('user', 'PUT', "/api/tasks/$drain/dependencies", ['depends_on_ids' => [$dig]]);
+        $this->call('user', 'PUT', "/api/tasks/$walls/dependencies", ['depends_on_ids' => [$pour, $drain]]);
+
+        $schedule = $this->call('user', 'GET', "/api/planning/projects/$project/schedule");
+        $rows = array_column($schedule['tasks'], null, 'task_id');
+        self::assertSame(['2026-12-01', '2026-12-10', false], [$schedule['start'], $schedule['finish'], $schedule['can_plan']]);
+        self::assertSame([true, true, false, true], [$rows[$dig]['critical'], $rows[$pour]['critical'], $rows[$drain]['critical'], $rows[$walls]['critical']]);
+        self::assertSame([2, '2026-12-08'], [$rows[$drain]['float_days'], $rows[$drain]['late_finish']]);
+        self::assertSame([$pour, $drain], $rows[$walls]['predecessors']);
+
+        self::assertSame(403, $this->callAs('user', 'POST', "/api/planning/projects/$project/baselines", '{"name":"Contract programme"}'));
+        $baseline = $this->call('manager', 'POST', "/api/planning/projects/$project/baselines", ['name' => 'Contract programme'], 201)['id'];
+        $this->call('user', 'PUT', "/api/tasks/$walls", ['start_datetime' => '2026-12-11T08:00:00+00:00', 'end_datetime' => '2026-12-14T17:00:00+00:00']);
+        $variance = array_column($this->call('user', 'GET', "/api/planning/baselines/$baseline/variance"), null, 'id');
+        self::assertSame([2, 4], [$variance[$walls]['start_slip_days'], $variance[$walls]['finish_slip_days']]);
+        self::assertSame(0, $variance[$dig]['finish_slip_days']);
+
+        // Look-ahead from 2026-11-28 is relative to today, so only check its shape and the constraint list.
+        $this->call('qs', 'POST', "/api/construction/projects/$project/rfis", ['subject' => 'Pile caps', 'question' => 'Depth?', 'addressed_to' => 'Engineer', 'due_date' => '2026-12-02'], 201);
+        $ahead = $this->call('user', 'GET', "/api/planning/projects/$project/look-ahead?weeks=4");
+        self::assertSame([4, 'rfi'], [$ahead['weeks'], $ahead['constraints'][0]['type']]);
+        self::assertInvalid($this->callAs('user', 'GET', "/api/planning/projects/$project/look-ahead?weeks=8"));
+
+        // Resource bookings across projects, with a double-booked machine.
+        $other = $this->contractProject();
+        $machine = $this->call('site', 'POST', '/api/equipment', ['code' => 'EX-02', 'name' => 'Excavator', 'category' => 'Earthmoving', 'ownership' => 'owned', 'currency' => 'EUR', 'charge_rate' => '50.00'], 201)['id'];
+        self::assertInvalid($this->callAs('site', 'POST', "/api/planning/projects/$project/bookings", '{"week_start":"2026-12-02","trade":"Groundworkers","headcount":4}'), 'weeks start on Monday');
+        self::assertSame(403, $this->callAs('user', 'POST', "/api/planning/projects/$project/bookings", '{"week_start":"2026-11-30","trade":"Groundworkers","headcount":4}'));
+        $this->call('site', 'POST', "/api/planning/projects/$project/bookings", ['week_start' => '2026-11-30', 'trade' => 'Groundworkers', 'headcount' => 4], 201);
+        $this->call('site', 'POST', "/api/planning/projects/$other/bookings", ['week_start' => '2026-11-30', 'trade' => 'Groundworkers', 'headcount' => 3], 201);
+        $this->call('site', 'POST', "/api/planning/projects/$project/bookings", ['week_start' => '2026-11-30', 'equipment_id' => $machine], 201);
+        $second = $this->call('site', 'POST', "/api/planning/projects/$other/bookings", ['week_start' => '2026-11-30', 'equipment_id' => $machine], 201)['id'];
+        $week = $this->call('user', 'GET', '/api/planning/resources?from=2026-12-01&weeks=2')['weeks'][0];
+        self::assertSame(['2026-11-30', 7, ['EX-02']], [$week['week_start'], $week['trades']['Groundworkers']['total'], $week['conflicts']]);
+        $this->call('site', 'DELETE', "/api/planning/bookings/$second", [], 204);
+        self::assertSame([], $this->call('user', 'GET', '/api/planning/resources?from=2026-11-30&weeks=1')['weeks'][0]['conflicts']);
+
+        // Delay register: record, claim, decide with a link to the change order that carries the time.
+        $delay = $this->call('site', 'POST', "/api/planning/projects/$project/delays", ['title' => 'Late design of pile caps', 'cause' => 'design', 'start_date' => '2026-12-02', 'evidence' => 'RFI-001 open, site diary 2-4 Dec'], 201);
+        self::assertSame(['DL-001', 'open'], [$delay['reference'], $delay['status']]);
+        $act = '/api/planning/delays/'.$delay['id'].'/actions';
+        self::assertInvalid($this->callAs('site', 'POST', $act, '{"action":"claim","end_date":"2026-12-04","days_claimed":5}'), 'more days than the delay lasted');
+        $this->call('site', 'POST', $act, ['action' => 'claim', 'end_date' => '2026-12-04', 'days_claimed' => 3]);
+        self::assertSame(403, $this->callAs('site', 'POST', $act, '{"action":"decide","days_granted":3}'), 'quantity surveyors decide');
+        $co = $this->call('qs', 'POST', "/api/construction/projects/$project/change-orders", ['title' => 'Extension of time DL-001', 'time_impact_days' => 2], 201)['id'];
+        self::assertInvalid($this->callAs('qs', 'POST', $act, '{"action":"decide","days_granted":2}'), 'fewer days need a reason');
+        $decided = $this->call('qs', 'POST', $act, ['action' => 'decide', 'days_granted' => 2, 'note' => 'One day concurrent with weather', 'change_order_id' => $co]);
+        self::assertSame(['granted', 2, 'CO-001'], [$decided['status'], $decided['days_granted'], $decided['change_order_reference']]);
+        self::assertCount(1, $this->call('user', 'GET', "/api/planning/projects/$project/delays"));
+    }
+
+    public function test_construction_postings_reconcile_with_the_ledger(): void
+    {
+        $this->enable('construction', 'subcontracting');
+        $this->openLedger([
+            'accounts_receivable' => ['1100', 'asset'], 'revenue' => ['4000', 'revenue'], 'cash' => ['1000', 'asset'], 'accounts_payable' => ['2000', 'liability'],
+            'project_expense' => ['5000', 'expense'], 'retention_receivable' => ['1150', 'asset'], 'retention_payable' => ['2150', 'liability'],
+            'advance_received' => ['2300', 'liability'], 'contract_wip' => ['1200', 'asset'],
+        ]);
+        $project = $this->contractProject();
+        $this->call('qs', 'PUT', "/api/construction/projects/$project/contract", ['currency' => 'EUR', 'retention_percent' => '5', 'advance_amount' => '10000.00', 'advance_recovery_percent' => '20']);
+        $item = $this->item($project, 'A1', '100000.00');
+        $code = $this->costCode($project, '01', '50000.00');
+
+        // Advance: invoiced and issued; the reclass moves it from revenue to advance received.
+        $advance = $this->call('qs', 'POST', "/api/construction/projects/$project/advance/invoice", ['invoice_date' => '2026-03-01'], 201)['invoice_id'];
+        $this->call('finance', 'POST', "/api/invoices/$advance/issue");
+        // Certificate: 20000 certified, 1000 retention, 4000 advance recovered; invoiced and issued for 15000.
+        $pa = $this->call('qs', 'POST', "/api/construction/projects/$project/payment-applications", ['period_end' => '2026-03-31', 'lines' => [['item_id' => $item, 'claimed_cumulative' => '20000.00']]], 201)['id'];
+        $this->call('qs', 'POST', "/api/construction/payment-applications/$pa/submit");
+        $this->call('qs', 'POST', "/api/construction/payment-applications/$pa/certify", ['certificate_reference' => 'IPC-1', 'certifier_name' => 'J. Engineer', 'certified_on' => '2026-04-05']);
+        $certificateInvoice = $this->call('qs', 'POST', "/api/construction/payment-applications/$pa/invoice", ['invoice_date' => '2026-04-06'], 201)['invoice_id'];
+        $this->call('finance', 'POST', "/api/invoices/$certificateInvoice/issue");
+        // Retention release of 500 after practical completion.
+        $this->call('qs', 'PUT', "/api/construction/projects/$project/contract", ['currency' => 'EUR', 'retention_percent' => '5', 'advance_amount' => '10000.00', 'advance_recovery_percent' => '20', 'practical_completion_date' => '2026-05-01']);
+        $release = $this->call('qs', 'POST', "/api/construction/projects/$project/retention/releases", ['amount' => '500.00', 'reason' => 'Practical completion', 'invoice_date' => '2026-05-02'], 201)['invoice_id'];
+        $this->call('finance', 'POST', "/api/invoices/$release/issue");
+        // Subcontract claim of 10000 with 5% retention, billed by finance.
+        $supplier = $this->call('admin', 'POST', '/api/inventory/suppliers', ['code' => 'SUB', 'name' => 'Frame Co'], 201)['id'];
+        $agreement = $this->call('qs', 'POST', '/api/subcontracts', ['project_id' => $project, 'supplier_id' => $supplier, 'cost_code_id' => $code, 'title' => 'Frame', 'value' => '30000.00', 'retention_percent' => '5', 'required_documents' => []], 201)['id'];
+        $claim = $this->call('qs', 'POST', "/api/subcontracts/$agreement/claims", ['period_end' => '2026-04-30', 'claimed_cumulative' => '10000.00', 'supplier_reference' => 'F-1'], 201)['id'];
+        $this->call('site', 'POST', "/api/subcontracts/claims/$claim/verify");
+        $this->call('qs', 'POST', "/api/subcontracts/claims/$claim/approve");
+        $this->call('finance', 'POST', "/api/subcontracts/claims/$claim/payable", ['bill_date' => '2026-05-05'], 201);
+        // Revenue recognition: forecast nothing more to come, so 10000 actual of 30000 at completion = 33.33% of 100000.
+        $this->call('qs', 'PUT', "/api/construction/cost-codes/$code/forecast", ['forecast_to_complete' => '0.00']);
+        self::assertSame(403, $this->callAs('qs', 'POST', "/api/construction/projects/$project/revenue-recognition", '{"as_of":"2026-11-27"}'));
+        $run = $this->call('finance', 'POST', "/api/construction/projects/$project/revenue-recognition", ['as_of' => '2026-11-27'], 201);
+        self::assertSame(['33.33', '33330.00', '20000.00', '13330.00', '13330.00'], [$run['percent_complete'], $run['earned'], $run['certified'], $run['position'], $run['change']]);
+        self::assertInvalid($this->callAs('finance', 'POST', "/api/construction/projects/$project/revenue-recognition", '{"as_of":"2026-11-01"}'), 'runs move forward');
+        $again = $this->call('finance', 'POST', "/api/construction/projects/$project/revenue-recognition", ['as_of' => '2026-11-27'], 201);
+        self::assertSame('0.00', $again['change'], 'nothing changed, nothing posted');
+
+        $balances = array_column($this->call('finance', 'GET', '/api/finance/reports/trial-balance?currency=EUR')['accounts'], 'balance', 'code');
+        self::assertTrue($this->json()['balanced']);
+        // Retention receivable 1000 withheld − 500 released; advance 10000 received − 4000 recovered; WIP 13330; retention payable 500.
+        self::assertSame(['500.00', '-6000.00', '13330.00', '-500.00'], [$balances['1150'], $balances['2300'], $balances['1200'], $balances['2150']]);
+        // Revenue: 15000 certificate invoice + 1000 retention + 4000 advance recovered + 13330 WIP; the advance and release invoices are reclassified.
+        self::assertSame('-33330.00', $balances['4000']);
+        $reconciliation = $this->call('finance', 'GET', '/api/finance/reports/reconciliation');
+        self::assertTrue($reconciliation['reconciled'], json_encode($reconciliation));
+        self::assertTrue($this->call('finance', 'GET', '/api/finance/reports/subledger-reconciliation?currency=EUR')['reconciled'], $this->lastBody);
+        self::assertCount(2, $this->call('finance', 'GET', "/api/construction/projects/$project/revenue-recognition")['runs']);
+
+        // Reports: cash flow, subcontractor commitments, payroll export.
+        $flow = $this->call('qs', 'GET', '/api/construction/portfolio/cash-flow?months=3');
+        self::assertSame(['EUR', 4], [$flow[0]['currency'], count($flow[0]['months'])]);
+        self::assertInvalid($this->callAs('qs', 'GET', '/api/construction/portfolio/cash-flow?months=48'));
+        $commitments = $this->call('qs', 'GET', '/api/construction/portfolio/subcontractors');
+        self::assertSame([['Frame Co', '30000.00', '10000.00', '20000.00', '500.00']], array_map(static fn (array $row): array => [$row['supplier_name'], $row['value'], $row['approved'], $row['remaining'], $row['retention_held']], $commitments));
+        $this->call('admin', 'PUT', '/api/operations/users/'.$this->users['user']->getId().'/cost-rate', ['hourly_rate' => '40.00', 'currency' => 'EUR']);
+        $entry = $this->call('user', 'POST', '/api/operations/time-entries', ['project_id' => $project, 'work_date' => '2026-11-02', 'duration_minutes' => 600, 'description' => 'Pour', 'billable' => false], 201)['id'];
+        $this->call('admin', 'POST', "/api/operations/time-entries/$entry/decision", ['decision' => 'approved']);
+        self::assertSame(403, $this->callAs('qs', 'GET', '/api/construction/payroll-export?from=2026-11-01&to=2026-11-30'));
+        self::assertSame(200, $this->callAs('finance', 'GET', '/api/construction/payroll-export?from=2026-11-01&to=2026-11-30'));
+        self::assertStringContainsString('user@example.test,2026-11-02,10.00,8.00,2.00,Build,yes', $this->lastBody);
+        self::assertInvalid($this->callAs('finance', 'GET', '/api/construction/payroll-export?from=2026-01-01&to=2026-12-31'));
+    }
+
+    public function test_contract_bonds_with_expiry_reminders_and_cost_code_templates(): void
+    {
+        $this->enable('construction');
+        $project = $this->contractProject();
+        $bonds = "/api/construction/projects/$project/bonds";
+
+        self::assertSame(403, $this->callAs('site', 'GET', $bonds));
+        $bond = ['kind' => 'performance', 'issuer' => 'First Bank', 'reference' => 'PB-778', 'amount' => '50000.00', 'issued_on' => '2026-10-01', 'expires_on' => '2026-12-10'];
+        self::assertInvalid($this->callAs('qs', 'POST', $bonds, json_encode(['kind' => 'surety'] + $bond)));
+        self::assertInvalid($this->callAs('qs', 'POST', $bonds, json_encode(['amount' => '0'] + $bond)));
+        self::assertInvalid($this->callAs('qs', 'POST', $bonds, json_encode(['expires_on' => '2026-09-30'] + $bond)), 'expiry before issue');
+        $performance = $this->call('qs', 'POST', $bonds, $bond, 201);
+        self::assertSame(['50000.00', 'EUR', 'held', 'qs@example.test'], [$performance['amount'], $performance['currency'], $performance['status'], $performance['recorded_by']], 'in the contract currency');
+        $retention = $this->call('qs', 'POST', $bonds, ['kind' => 'retention', 'issuer' => 'Insurer AG', 'reference' => 'RB-1', 'amount' => '2500.00', 'issued_on' => '2026-10-01', 'expires_on' => '2027-06-30'], 201);
+        self::assertSame('55000.00', $this->call('qs2', 'PUT', '/api/construction/bonds/'.$performance['id'], ['amount' => '55000.00'] + $bond)['amount']);
+        $listed = $this->call('qs', 'GET', $bonds);
+        self::assertSame([30, ['PB-778', 'RB-1']], [$listed['warning_days'], array_column($listed['bonds'], 'reference')], 'soonest expiry first');
+
+        // Only held bonds within the warning window remind their recorder, once per state.
+        $reminders = static::getContainer()->get(\App\Service\ReminderGenerator::class);
+        $reminders->run(new \DateTimeImmutable('2026-11-28 08:00'));
+        $reminders->run(new \DateTimeImmutable('2026-11-29 08:00'));
+        $messages = fn (): array => array_map(static fn ($note): string => $note->getMessage(), static::getContainer()->get(\App\Repository\NotificationRepository::class)->findBy(['user' => $this->users['qs']->getId()], ['id' => 'ASC']));
+        self::assertSame(['Performance bond PB-778 (First Bank) expires on 2026-12-10.'], $messages());
+        $reminders->run(new \DateTimeImmutable('2026-12-11 08:00'));
+        self::assertSame('Performance bond PB-778 (First Bank) expired on 2026-12-10 and is still recorded as held.', $messages()[1]);
+
+        self::assertInvalid($this->callAs('qs', 'POST', '/api/construction/bonds/'.$performance['id'].'/close', '{"status":"held"}'));
+        self::assertInvalid($this->callAs('qs', 'POST', '/api/construction/bonds/'.$performance['id'].'/close', '{"status":"returned","closed_on":"2999-01-01"}'), 'not in advance');
+        $closed = $this->call('qs', 'POST', '/api/construction/bonds/'.$performance['id'].'/close', ['status' => 'returned', 'closed_on' => '2026-11-27']);
+        self::assertSame(['returned', '2026-11-27'], [$closed['status'], $closed['closed_on']]);
+        self::assertSame(409, $this->callAs('qs', 'PUT', '/api/construction/bonds/'.$performance['id'], json_encode($bond)), 'closed bonds are fixed');
+        self::assertSame(409, $this->callAs('qs', 'POST', '/api/construction/bonds/'.$performance['id'].'/close', '{"status":"called"}'));
+        self::assertSame('called', $this->call('qs', 'POST', '/api/construction/bonds/'.$retention['id'].'/close', ['status' => 'called'])['status']);
+        self::assertSame(404, $this->callAs('qs', 'PUT', '/api/construction/bonds/999', json_encode($bond)));
+        $other = $this->createClientAndProject()['project'];
+        self::assertSame(404, $this->callAs('qs', 'POST', "/api/construction/projects/$other/bonds", json_encode($bond)), 'needs a contract');
+
+        // Company cost code templates: saved from one project, applied to another without overwriting its codes.
+        self::assertSame(403, $this->callAs('site', 'GET', '/api/construction/cost-code-templates'));
+        self::assertInvalid($this->callAs('qs', 'POST', '/api/construction/cost-code-templates', json_encode(['name' => 'Building', 'lines' => []])));
+        self::assertInvalid($this->callAs('qs', 'POST', '/api/construction/cost-code-templates', json_encode(['name' => 'Building', 'lines' => [['code' => '01', 'name' => 'A'], ['code' => '01', 'name' => 'B']]])), 'codes are unique');
+        $template = $this->call('qs', 'POST', '/api/construction/cost-code-templates', ['name' => 'Building', 'lines' => [['code' => '01', 'name' => 'Groundworks'], ['code' => '02', 'name' => 'Frame'], ['code' => '03', 'name' => 'Envelope']]], 201);
+        self::assertSame(409, $this->callAs('qs', 'POST', '/api/construction/cost-code-templates', json_encode(['name' => 'Building', 'lines' => [['code' => '9', 'name' => 'x']]])), 'names are unique');
+        $this->costCode($project, '02', '1000.00');
+        $applied = $this->call('qs', 'POST', "/api/construction/projects/$project/cost-codes/from-template", ['template_id' => $template['id']], 201);
+        self::assertSame([2, 1, ['01', '03'], ['0.00', '0.00']], [$applied['created'], $applied['skipped'], array_column($applied['cost_codes'], 'code'), array_column($applied['cost_codes'], 'budget')]);
+        $codes = $this->call('qs', 'GET', "/api/construction/projects/$project/cost-codes");
+        self::assertSame([['01', '0.00'], ['02', '1000.00'], ['03', '0.00']], array_map(static fn (array $code): array => [$code['code'], $code['budget']], $codes), 'the existing 02 keeps its budget');
+        self::assertSame(0, $this->call('qs', 'POST', "/api/construction/projects/$project/cost-codes/from-template", ['template_id' => $template['id']], 201)['created']);
+        self::assertInvalid($this->callAs('qs', 'POST', "/api/construction/projects/$project/cost-codes/from-template", '{}'));
+        self::assertSame(404, $this->callAs('qs', 'POST', "/api/construction/projects/$other/cost-codes/from-template", json_encode(['template_id' => $template['id']])));
+        $renamed = $this->call('qs2', 'PUT', '/api/construction/cost-code-templates/'.$template['id'], ['name' => 'Building (2027)', 'lines' => [['code' => '01', 'name' => 'Groundworks']]]);
+        self::assertSame(['Building (2027)', 1], [$renamed['name'], count($renamed['lines'])]);
+        self::assertSame(['Building (2027)'], array_column($this->call('qs', 'GET', '/api/construction/cost-code-templates'), 'name'));
+    }
+
+    public function test_change_orders_priced_like_bill_items_and_the_signed_copy(): void
+    {
+        $this->enable('construction');
+        $project = $this->contractProject();
+        $base = "/api/construction/projects/$project/change-orders";
+        $lines = [['description' => 'Extra footing', 'unit' => 'm3', 'quantity' => '12.5', 'rate' => '180.00'], ['description' => 'Omit kerb', 'unit' => 'm', 'quantity' => '3.333', 'rate' => '-15.50']];
+        self::assertInvalid($this->callAs('qs', 'POST', $base, json_encode(['title' => 'Footings', 'priced_lines' => [['description' => 'x', 'unit' => 'm', 'quantity' => '0', 'rate' => '1.00']]])), 'quantities are positive');
+        self::assertInvalid($this->callAs('qs', 'POST', $base, json_encode(['title' => 'Footings', 'priced_lines' => [['description' => '', 'unit' => 'm', 'quantity' => '1', 'rate' => '1.00']]])));
+        $order = $this->call('qs', 'POST', $base, ['title' => 'Footings', 'revenue' => '99.00', 'priced_lines' => $lines], 201);
+        // 12.5 × 180.00 = 2250.00; 3.333 × -15.50 = -51.6615 → -51.66 (half up on the magnitude); the lines set the price.
+        self::assertSame(['2250.00', '-51.66'], array_column($order['priced_lines'], 'amount'));
+        self::assertSame(['12.500', '3.333'], array_column($order['priced_lines'], 'quantity'));
+        self::assertSame('2198.34', $order['revenue']);
+        self::assertSame('150.00', $this->call('qs', 'POST', $base, ['title' => 'Only priced', 'priced_lines' => [['description' => 'Door', 'unit' => 'nr', 'quantity' => '1', 'rate' => '150.00']]], 201)['revenue'], 'no price change needs to be typed');
+        $kept = $this->call('qs', 'PUT', '/api/construction/change-orders/'.$order['id'], ['title' => 'Footings and kerb']);
+        self::assertSame(['2198.34', 2], [$kept['revenue'], count($kept['priced_lines'])], 'omitting priced_lines keeps them');
+        $cleared = $this->call('qs', 'PUT', '/api/construction/change-orders/'.$order['id'], ['title' => 'Footings', 'revenue' => '500.00', 'priced_lines' => []]);
+        self::assertSame(['500.00', []], [$cleared['revenue'], $cleared['priced_lines']]);
+        $this->call('qs', 'PUT', '/api/construction/change-orders/'.$order['id'], ['title' => 'Footings', 'priced_lines' => $lines]);
+
+        $pdf = "%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF\n";
+        $signed = '/api/construction/change-orders/'.$order['id'].'/signed-copy';
+        self::assertSame(409, $this->upload('qs', $signed, $pdf, 'co-001-signed.pdf'), 'only approved change orders are signed');
+        $this->call('qs', 'POST', '/api/construction/change-orders/'.$order['id'].'/submit');
+        $this->call('qs2', 'POST', '/api/construction/change-orders/'.$order['id'].'/decision', ['decision' => 'approved']);
+        self::assertSame(403, $this->upload('site', $signed, $pdf, 'co-001-signed.pdf'));
+        self::assertInvalid($this->upload('qs', $signed, null, 'co-001-signed.pdf'));
+        self::assertSame(404, $this->callAs('qs', 'GET', $signed), 'nothing attached yet');
+        self::assertSame(200, $this->upload('qs', $signed, $pdf, 'co-001-signed.pdf'), $this->lastBody);
+        $attached = $this->json()['signed_copy'];
+        self::assertSame(['co-001-signed.pdf', hash('sha256', $pdf), 'qs@example.test'], [$attached['file_name'], $attached['sha256'], $attached['uploaded_by']]);
+        self::assertSame(200, $this->callAs('qs', 'GET', $signed), 'the stored copy downloads (its hash is checked above)');
+        self::assertSame(403, $this->callAs('site', 'GET', $signed));
+        $item = array_values(array_filter($this->call('qs', 'GET', "/api/construction/projects/$project/contract")['items'], static fn (array $item): bool => $item['code'] === 'CO-001'));
+        self::assertSame('2198.34', $item[0]['amount'], 'the approved priced total becomes the contract item');
+        self::assertSame(200, $this->callAs('qs', 'GET', '/api/construction/change-orders/'.$order['id'].'/pdf'));
+        self::assertStringStartsWith('%PDF', $this->lastBody);
+    }
+
+    public function test_purchase_orders_on_cost_codes_site_stores_and_stock_transfers(): void
+    {
+        $this->enable('construction');
+        $project = $this->contractProject();
+        $code = $this->costCode($project, '03', '5000.00');
+        $supplier = $this->call('admin', 'POST', '/api/inventory/suppliers', ['code' => 'SUP', 'name' => 'Builders Merchant'], 201)['id'];
+        $yard = $this->call('admin', 'POST', '/api/inventory/warehouses', ['code' => 'YARD', 'name' => 'Yard'], 201)['id'];
+        $site = $this->call('admin', 'POST', '/api/inventory/warehouses', ['code' => 'SITE1', 'name' => 'Site store 1'], 201)['id'];
+        $product = $this->call('finance', 'POST', '/api/products', ['sku' => 'CEM-25', 'name' => 'Cement 25 kg', 'currency' => 'EUR', 'unit_price' => '12.00'], 201)['id'];
+
+        self::assertSame(403, $this->callAs('inventory', 'PUT', "/api/inventory/warehouses/$site/site", json_encode(['project_id' => $project])), 'administrators mark site stores');
+        self::assertSame($project, $this->call('admin', 'PUT', "/api/inventory/warehouses/$site/site", ['project_id' => $project])['site_project_id']);
+        $order = fn (): int => $this->call('inventory', 'POST', '/api/inventory/purchase-orders', ['supplier_id' => $supplier, 'currency' => 'EUR', 'ordered_at' => '2026-11-02', 'items' => [['product_id' => $product, 'quantity' => 10, 'unit_cost' => '10.00']]], 201)['id'];
+        $charged = $order();
+        $receipt = fn (int $warehouse, int $quantity): string => json_encode(['warehouse_id' => $warehouse, 'received_at' => '2026-11-03', 'items' => [['product_id' => $product, 'quantity' => $quantity]]]);
+        self::assertSame(409, $this->callAs('inventory', 'POST', "/api/inventory/purchase-orders/$charged/receipts", $receipt($site, 10)), 'a site store receives only orders charged to its project');
+
+        self::assertSame(403, $this->callAs('inventory', 'PUT', "/api/construction/purchase-orders/$charged/allocation", json_encode(['cost_code_id' => $code])));
+        self::assertSame([$project, $code], array_values(array_intersect_key($this->call('qs', 'PUT', "/api/construction/purchase-orders/$charged/allocation", ['cost_code_id' => $code]), ['project_id' => 0, 'cost_code_id' => 0])));
+        $row = array_values(array_filter($this->call('qs', 'GET', "/api/construction/projects/$project/cost-report")['rows'], static fn (array $row): bool => $row['cost_code_id'] === $code))[0];
+        self::assertSame(['100.00', '0.00'], [$row['committed'], $row['actual_purchases']], 'the order value is committed until billed');
+        self::assertSame(201, $this->callAs('inventory', 'POST', "/api/inventory/purchase-orders/$charged/receipts", $receipt($site, 10)), $this->lastBody);
+
+        $other = $this->createClientAndProject()['project'];
+        self::assertSame(409, $this->callAs('inventory', 'POST', '/api/inventory/purchase-orders/'.$order().'/receipts', $receipt($site, 1)), 'unallocated orders go to the yard');
+        self::assertSame(201, $this->callAs('inventory', 'POST', '/api/inventory/purchase-orders/'.$order().'/receipts', $receipt($yard, 5)));
+
+        // Transfers move stock between the yard and site stores.
+        $transfer = ['product_id' => $product, 'from_warehouse_id' => $site, 'to_warehouse_id' => $yard, 'quantity' => 4, 'moved_on' => '2026-11-04'];
+        self::assertSame(403, $this->callAs('user', 'POST', '/api/inventory/transfers', json_encode($transfer)));
+        self::assertInvalid($this->callAs('inventory', 'POST', '/api/inventory/transfers', json_encode(['to_warehouse_id' => $site] + $transfer)), 'two different warehouses');
+        self::assertInvalid($this->callAs('inventory', 'POST', '/api/inventory/transfers', json_encode(['quantity' => 0] + $transfer)));
+        self::assertSame(['SITE1', 'YARD', 4], array_values(array_intersect_key($this->call('inventory', 'POST', '/api/inventory/transfers', $transfer, 201), ['from' => 0, 'to' => 0, 'quantity' => 0])));
+        $stock = [];
+        foreach ($this->call('user', 'GET', '/api/inventory/stock') as $level) {
+            $stock[$level['warehouse_code']] = $level['quantity_on_hand'];
+        }
+        ksort($stock);
+        self::assertSame(['SITE1' => 6, 'YARD' => 9], $stock);
+        self::assertSame(null, $this->call('admin', 'PUT', "/api/inventory/warehouses/$site/site", [])['site_project_id'], 'the site link can be removed');
+        self::assertSame(404, $this->callAs('admin', 'PUT', "/api/inventory/warehouses/$site/site", json_encode(['project_id' => $other + 100])));
+    }
+}

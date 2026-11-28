@@ -79,6 +79,26 @@ final class ModuleCatalog
             'label' => 'Subcontracting', 'description' => 'Subcontract agreements with suppliers, committed cost, and subcontractor claims with site verification, approval and retention.',
             'requires' => ['construction', 'inventory'], 'route_prefixes' => ['api_subcontracts_'], 'default_enabled' => false,
         ],
+        'estimating' => [
+            'label' => 'Estimating and tendering', 'description' => 'Cost database, priced bills of quantities with build-ups, markups and versions, CSV import and export, tenders on deals, and won estimates turned into contracts.',
+            'requires' => ['construction', 'sales_pipeline'], 'route_prefixes' => ['api_estimating_'], 'default_enabled' => false,
+        ],
+        'equipment' => [
+            'label' => 'Equipment and plant', 'description' => 'Equipment register (owned and hired), assignments to projects, hours meters, service and inspection dates, usage charged to projects, running costs and off-hire reminders.',
+            'requires' => ['projects', 'inventory'], 'route_prefixes' => ['api_equipment_'], 'default_enabled' => false,
+        ],
+        'site_safety_quality' => [
+            'label' => 'Safety and quality', 'description' => 'Site inductions, toolbox talks and permits to work, incidents and near misses with corrective actions, safety and quality inspection checklists, and project safety reports.',
+            'requires' => ['construction'], 'route_prefixes' => ['api_safety_'], 'default_enabled' => false,
+        ],
+        'drawings' => [
+            'label' => 'Drawings and site files', 'description' => 'Drawing register with revisions, transmittals, building permits and authority inspections, submittals, site photos and the handover package.',
+            'requires' => ['construction'], 'route_prefixes' => ['api_construction_files_'], 'default_enabled' => false,
+        ],
+        'planning' => [
+            'label' => 'Planning', 'description' => 'Schedule with critical path and actual dates, baselines and slippage, look-ahead for site meetings, crew and equipment bookings across projects, and the delay register for extensions of time.',
+            'requires' => ['construction'], 'route_prefixes' => ['api_planning_'], 'default_enabled' => false,
+        ],
     ];
 
     /** Route-name prefixes that are always available. */
@@ -96,14 +116,20 @@ final class ModuleCatalog
         'api_invoices_create' => ['projects'],
         'api_sales_orders_invoice' => ['invoices'],
         'api_construction_allocations_expense' => ['project_operations'],
+        'api_construction_allocations_purchase_order' => ['inventory'],
         'api_subcontracts_claims_payable' => ['accounting'],
+        'api_construction_estimate_convert' => ['estimating'],
+        'api_construction_estimate_importable' => ['estimating'],
+        'api_construction_payroll_export' => ['time_tracking'],
+        'api_construction_revenue_recognition_list' => ['accounting'],
+        'api_construction_revenue_recognition_run' => ['accounting'],
         'api_construction_site_crew_time_list' => ['time_tracking'],
         'api_construction_site_crew_time_create' => ['time_tracking'],
         'api_subcontracts_claims_payable_queue' => ['accounting'],
     ];
 
     /** Roles an administrator may restrict a module to (administrators always see enabled modules). */
-    public const RESTRICTABLE_ROLES = ['ROLE_FINANCE', 'ROLE_INVENTORY', 'ROLE_DMS_ADMIN', 'ROLE_QUANTITY_SURVEYOR', 'ROLE_SITE_MANAGER'];
+    public const RESTRICTABLE_ROLES = ['ROLE_FINANCE', 'ROLE_INVENTORY', 'ROLE_DMS_ADMIN', 'ROLE_QUANTITY_SURVEYOR', 'ROLE_SITE_MANAGER', 'ROLE_ESTIMATOR', 'ROLE_HSE'];
 
     /**
      * Per-module settings with their type, range and default (today's behavior).
@@ -121,6 +147,11 @@ final class ModuleCatalog
         'construction' => [
             'default_retention_percent' => ['label' => 'Retention on new client contracts (%)', 'type' => 'int', 'min' => 0, 'max' => 20, 'default' => 5],
             'margin_warning_percent' => ['label' => 'Warn when the forecast margin falls below this share of the contract value (%)', 'type' => 'int', 'min' => 0, 'max' => 100, 'default' => 5],
+            'overtime_after_hours' => ['label' => 'Payroll export: hours per day before overtime', 'type' => 'int', 'min' => 1, 'max' => 24, 'default' => 8],
+            'bond_warning_days' => ['label' => 'Remind this many days before a bond or guarantee held by the client expires', 'type' => 'int', 'min' => 1, 'max' => 180, 'default' => 30],
+        ],
+        'equipment' => [
+            'reminder_days' => ['label' => 'Remind this many days before a service, an inspection expiry or a planned off-hire date', 'type' => 'int', 'min' => 1, 'max' => 90, 'default' => 14],
         ],
         'subcontracting' => [
             'compliance_warning_days' => ['label' => 'Remind this many days before a required subcontractor document expires', 'type' => 'int', 'min' => 1, 'max' => 180, 'default' => 30],

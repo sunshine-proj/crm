@@ -7,22 +7,31 @@ use App\Dto\SubcontractClaimInput;
 use App\Dto\SubcontractorDocumentInput;
 use App\Dto\SubcontractPayableInput;
 use App\Dto\SubcontractInput;
+use App\Entity\BackCharge;
 use App\Entity\SubcontractAgreement;
 use App\Entity\SubcontractClaim;
 use App\Entity\SubcontractorDocument;
+use App\Entity\SubcontractorRating;
+use App\Entity\SubcontractVariation;
 use App\Entity\Supplier;
 use App\Entity\User;
+use App\Repository\BackChargeRepository;
 use App\Repository\SubcontractAgreementRepository;
 use App\Repository\SubcontractClaimRepository;
 use App\Repository\SubcontractorDocumentRepository;
+use App\Repository\SubcontractorRatingRepository;
+use App\Repository\SubcontractVariationRepository;
 use App\Repository\SupplierRepository;
 use App\Service\Construction\ConstructionPresenter;
 use App\Service\Construction\ConstructionRefused;
 use App\Service\Construction\SiteAccess;
+use App\Service\Construction\SubcontractCommercials;
 use App\Service\Construction\SubcontractCompliance;
 use App\Service\Construction\SubcontractPayables;
 use App\Service\Construction\SubcontractService;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\ResponseHeaderBag;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Attribute\MapRequestPayload;
@@ -46,6 +55,10 @@ final class SubcontractController extends ConstructionApiController
         private readonly SubcontractPayables $payables,
         private readonly SubcontractorDocumentRepository $documents,
         private readonly SupplierRepository $suppliers,
+        private readonly SubcontractCommercials $commercials,
+        private readonly SubcontractVariationRepository $variations,
+        private readonly BackChargeRepository $backCharges,
+        private readonly SubcontractorRatingRepository $ratings,
     ) {
     }
 
@@ -161,9 +174,126 @@ final class SubcontractController extends ConstructionApiController
         }, JsonResponse::HTTP_CREATED);
     }
 
+    #[Route('/{id<\d+>}/variations', name: 'variations_create', methods: ['POST'])]
+    #[IsGranted('ROLE_QUANTITY_SURVEYOR')]
+    public function proposeVariation(int $id, Request $request): Response
+    {
+        return $this->respond(fn (User $user): array => $this->presenter->variation($this->commercials->proposeVariation($this->agreement($id), $request->toArray(), $user)), JsonResponse::HTTP_CREATED);
+    }
+
+    #[Route('/variations/{id<\d+>}/decision', name: 'variations_decide', methods: ['POST'])]
+    #[IsGranted('ROLE_QUANTITY_SURVEYOR')]
+    public function decideVariation(int $id, Request $request): Response
+    {
+        return $this->respond(function (User $user) use ($id, $request): array {
+            $input = $request->toArray();
+            $decision = $input['decision'] ?? null;
+            if (!in_array($decision, ['approved', 'rejected'], true)) {
+                throw ConstructionRefused::invalid('Decision must be approved or rejected.');
+            }
+            $variation = $this->found($this->variations->find($id), 'Variation');
+
+            return $this->presenter->variation($this->commercials->decideVariation($variation, $decision === 'approved', is_string($input['comment'] ?? null) ? $input['comment'] : null, $user));
+        });
+    }
+
+    #[Route('/{id<\d+>}/back-charges', name: 'back_charges_create', methods: ['POST'])]
+    #[IsGranted('ROLE_QUANTITY_SURVEYOR')]
+    public function recordBackCharge(int $id, Request $request): Response
+    {
+        return $this->respond(fn (User $user): array => $this->presenter->backCharge($this->commercials->recordBackCharge($this->agreement($id), $request->toArray(), $user)), JsonResponse::HTTP_CREATED);
+    }
+
+    #[Route('/back-charges/{id<\d+>}/cancel', name: 'back_charges_cancel', methods: ['POST'])]
+    #[IsGranted('ROLE_QUANTITY_SURVEYOR')]
+    public function cancelBackCharge(int $id): Response
+    {
+        return $this->respond(fn (User $user): array => $this->presenter->backCharge($this->commercials->cancelBackCharge($this->found($this->backCharges->find($id), 'Back-charge'), $user)));
+    }
+
+    /** Quantity surveyors and the site team of the project rate the subcontractor's work on this subcontract. */
+    #[Route('/{id<\d+>}/rating', name: 'rating_save', methods: ['PUT'])]
+    #[IsGranted('ROLE_USER')]
+    public function rate(int $id, Request $request): Response
+    {
+        return $this->respond(function (User $user) use ($id, $request): array {
+            $agreement = $this->agreement($id);
+            if (!$this->siteAccess->isQuantitySurveyor($user) && !$this->siteAccess->canManageSite($user, $agreement->getProject())) {
+                throw ConstructionRefused::forbidden('Quantity surveyors and the site team rate subcontractors.');
+            }
+
+            return $this->presenter->rating($this->commercials->rate($agreement, $request->toArray(), $user));
+        });
+    }
+
+    #[Route('/suppliers/{id<\d+>}/ratings', name: 'supplier_ratings', methods: ['GET'])]
+    #[IsGranted('ROLE_QUANTITY_SURVEYOR')]
+    public function supplierRatings(int $id): Response
+    {
+        return $this->respond(function () use ($id): array {
+            $summary = $this->commercials->supplierRatings($this->supplier($id));
+
+            return ['count' => $summary['count'], 'averages' => $summary['averages'], 'ratings' => array_map($this->presenter->rating(...), $summary['ratings'])];
+        });
+    }
+
+    #[Route('/documents/{id<\d+>}/file', name: 'documents_file_upload', methods: ['POST'])]
+    #[IsGranted('ROLE_QUANTITY_SURVEYOR')]
+    public function uploadDocumentFile(int $id, Request $request): Response
+    {
+        return $this->respond(function () use ($id, $request): array {
+            $file = $request->files->get('file');
+
+            return $this->presenter->document($this->commercials->attachDocumentFile($this->complianceDocument($id), $file instanceof \Symfony\Component\HttpFoundation\File\UploadedFile ? $file : null), $this->today());
+        });
+    }
+
+    #[Route('/documents/{id<\d+>}/file', name: 'documents_file_download', methods: ['GET'])]
+    #[IsGranted('ROLE_QUANTITY_SURVEYOR')]
+    public function downloadDocumentFile(int $id): Response
+    {
+        return $this->respond(function () use ($id): Response {
+            $document = $this->complianceDocument($id);
+            $path = $this->commercials->documentPath($document);
+            if (!is_file($path)) {
+                throw ConstructionRefused::notFound('The stored file is missing.');
+            }
+            $response = new BinaryFileResponse($path);
+            $response->headers->set('Content-Type', (string) $document->getMimeType());
+            $response->headers->set('X-Content-Type-Options', 'nosniff');
+            $response->setContentDisposition(ResponseHeaderBag::DISPOSITION_ATTACHMENT, (string) $document->getFileName(), 'document');
+
+            return $response;
+        });
+    }
+
+    #[Route('/documents/{id<\d+>}/review', name: 'documents_review', methods: ['POST'])]
+    #[IsGranted('ROLE_QUANTITY_SURVEYOR')]
+    public function reviewDocument(int $id, Request $request): Response
+    {
+        return $this->respond(function (User $user) use ($id, $request): array {
+            $input = $request->toArray();
+            $decision = $input['decision'] ?? null;
+            if (!in_array($decision, ['accepted', 'rejected'], true)) {
+                throw ConstructionRefused::invalid('Decision must be accepted or rejected.');
+            }
+
+            return $this->presenter->document($this->commercials->reviewDocument($this->complianceDocument($id), $decision === 'accepted', (string) ($input['note'] ?? ''), $user), $this->today());
+        });
+    }
+
+    private function complianceDocument(int $id): SubcontractorDocument
+    {
+        return $this->found($this->documents->find($id), 'Document');
+    }
+
     private function detail(SubcontractAgreement $agreement): array
     {
-        return $this->presenter->agreement($agreement, $this->subcontracts->approvedToDate($agreement), $this->claims->findForAgreement($agreement), $this->compliance->status($agreement, $this->today()));
+        return $this->presenter->agreement($agreement, $this->subcontracts->approvedToDate($agreement), $this->claims->findForAgreement($agreement), $this->compliance->status($agreement, $this->today())) + [
+            'variations' => array_map($this->presenter->variation(...), $this->variations->findBy(['agreement' => $agreement], ['number' => 'ASC'])),
+            'back_charges' => array_map($this->presenter->backCharge(...), $this->backCharges->findBy(['agreement' => $agreement], ['chargedOn' => 'ASC', 'id' => 'ASC'])),
+            'ratings' => array_map($this->presenter->rating(...), $this->ratings->findBy(['agreement' => $agreement])),
+        ];
     }
 
     private function supplier(int $id): Supplier

@@ -262,6 +262,13 @@ final class OperationsController extends AbstractController
         $pendingMinutes = 0;
         $billableUnpriced = 0;
         $uncostedApprovedTime = 0;
+        // With construction on, the same cost is also split by cost code (time through its task); null is unallocated.
+        $byCostCode = [];
+        $charge = static function (?\App\Entity\CostCode $code, string $kind, int $minor) use (&$byCostCode): void {
+            $key = $code?->getId() ?? 0;
+            $byCostCode[$key] ??= ['cost_code' => $code, 'labor' => 0, 'expenses' => 0];
+            $byCostCode[$key][$kind] += $minor;
+        };
         foreach ($this->timeEntryRepository->findForProject($id) as $entry) {
             if (!$inPeriod($entry->getWorkDate())) continue;
             if ($entry->getApprovalStatus() === 'pending_approval') $pendingMinutes += $entry->getDurationMinutes();
@@ -276,6 +283,7 @@ final class OperationsController extends AbstractController
             }
             if ($entry->getCostCurrency() === $currency && $entry->getCostMinor() !== null) {
                 $laborCost += $entry->getCostMinor();
+                $charge($entry->getTask()?->getCostCode(), 'labor', $entry->getCostMinor());
             } elseif ($entry->getCostCurrency() === null || $entry->getCostMinor() === null) {
                 ++$uncostedApprovedTime;
             }
@@ -286,6 +294,7 @@ final class OperationsController extends AbstractController
             if (!$inPeriod($expense->getExpenseDate())) continue;
             if ($expense->getCurrency() === $currency) {
                 $expenseCost += $expense->getAmountMinor();
+                $charge($expense->getCostCode(), 'expenses', $expense->getAmountMinor());
             } else {
                 ++$excludedExpenses;
             }
@@ -314,8 +323,29 @@ final class OperationsController extends AbstractController
             'unpriced_billable_entries' => $billableUnpriced,
             'uncosted_approved_time_entries' => $uncostedApprovedTime,
             'excluded_expenses_other_currency' => $excludedExpenses,
+            'cost_codes' => $this->modules->isEnabled('construction') ? $this->costCodeRows($byCostCode) : [],
             'basis' => 'Operational totals from approved time-entry rate snapshots (by work date) and approved expenses (by expense date) within the optional period; the budget is the whole-project budget, not prorated. Cross-currency conversion, payroll, tax, and statutory accounting are excluded.',
         ]);
+    }
+
+    /**
+     * Approved cost of the report split by construction cost code, ordered by code with the unallocated row last.
+     *
+     * @param array<int, array{cost_code: ?\App\Entity\CostCode, labor: int, expenses: int}> $rows
+     * @return list<array{cost_code_id: ?int, code: ?string, name: string, labor_cost: string, expense_cost: string, total_cost: string}>
+     */
+    private function costCodeRows(array $rows): array
+    {
+        uasort($rows, static fn (array $a, array $b): int => [$a['cost_code'] === null, $a['cost_code']?->getCode()] <=> [$b['cost_code'] === null, $b['cost_code']?->getCode()]);
+
+        return array_values(array_map(fn (array $row): array => [
+            'cost_code_id' => $row['cost_code']?->getId(),
+            'code' => $row['cost_code']?->getCode(),
+            'name' => $row['cost_code']?->getName() ?? 'Unallocated',
+            'labor_cost' => $this->money->formatMinor($row['labor']),
+            'expense_cost' => $this->money->formatMinor($row['expenses']),
+            'total_cost' => $this->money->formatMinor($row['labor'] + $row['expenses']),
+        ], $rows));
     }
 
     #[Route('/expenses', name: 'expenses_list', methods: ['GET'])]

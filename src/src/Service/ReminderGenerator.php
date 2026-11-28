@@ -16,6 +16,11 @@ use App\Repository\ApprovalStepRepository;
 use App\Repository\NotificationRepository;
 use App\Repository\ProjectRepository;
 use App\Repository\ReminderPreferenceRepository;
+use App\Repository\AuthorityApprovalRepository;
+use App\Repository\ContractBondRepository;
+use App\Repository\CorrectiveActionRepository;
+use App\Repository\SubmittalRepository;
+use App\Repository\EquipmentRepository;
 use App\Repository\PunchItemRepository;
 use App\Repository\RfiRepository;
 use App\Repository\SubcontractAgreementRepository;
@@ -65,6 +70,11 @@ final class ReminderGenerator
         private readonly SubcontractorDocumentRepository $subcontractorDocuments,
         private readonly RfiRepository $rfis,
         private readonly PunchItemRepository $punchItems,
+        private readonly EquipmentRepository $equipment,
+        private readonly CorrectiveActionRepository $correctiveActions,
+        private readonly AuthorityApprovalRepository $authorityApprovals,
+        private readonly SubmittalRepository $submittals,
+        private readonly ContractBondRepository $bonds,
     ) {
     }
 
@@ -105,14 +115,37 @@ final class ReminderGenerator
                     $this->remind($counts, $rfi->getRaisedBy(), 'rfi', (int) $rfi->getId(), $rfi->getProject()->getId(), sprintf('Answer to %s "%s" from %s', $rfi->getReference(), $rfi->getSubject(), $rfi->getAddressedTo()), $rfi->getDueDate()->setTime(0, 0), $today, 'lead_task', $rfi->getProject()->getManager(), 'rfi:'.$rfi->getId());
                 }
             }
-            foreach ($this->punchItems->findBy(['status' => ['open', 'ready_for_inspection']]) as $item) {
+            foreach ($this->punchItems->findBy(['status' => ['open', 'ready_for_inspection']], ['id' => 'ASC']) as $item) {
                 if ($item->getDueDate() !== null && $this->modules->isAvailableTo('construction', $item->getRaisedBy())) {
                     $this->remind($counts, $item->getRaisedBy(), 'punch_item', (int) $item->getId(), $item->getProject()->getId(), sprintf('Fix of %s "%s" (%s)', $item->getReference(), $item->getTitle(), $item->getResponsible()?->getName() ?? 'own team'), $item->getDueDate()->setTime(0, 0), $today, 'lead_task', $item->getProject()->getManager(), 'punch_item:'.$item->getId());
                 }
             }
+            $this->remindBonds($counts, $today);
         }
         if ($this->modules->isEnabled('subcontracting')) {
             $this->remindCompliance($counts, $today);
+        }
+        if ($this->modules->isEnabled('equipment')) {
+            $this->remindEquipment($counts, $today);
+        }
+        if ($this->modules->isEnabled('drawings')) {
+            foreach ($this->authorityApprovals->findBy(['status' => 'pending'], ['id' => 'ASC']) as $approval) {
+                if ($this->modules->isAvailableTo('drawings', $approval->getCreatedBy())) {
+                    $this->remind($counts, $approval->getCreatedBy(), 'authority', (int) $approval->getId(), $approval->getProject()->getId(), sprintf('%s "%s" (%s)', $approval->getKind() === 'inspection' ? 'Authority inspection' : 'Decision on', $approval->getTitle(), $approval->getAuthority()), $approval->getDueDate()->setTime(0, 0), $today, 'lead_project', $approval->getProject()->getManager(), 'authority_approval:'.$approval->getId());
+                }
+            }
+            foreach ($this->submittals->findBy(['status' => 'submitted'], ['id' => 'ASC']) as $submittal) {
+                if ($this->modules->isAvailableTo('drawings', $submittal->getCreatedBy())) {
+                    $this->remind($counts, $submittal->getCreatedBy(), 'submittal', (int) $submittal->getId(), $submittal->getProject()->getId(), sprintf('Review of %s rev %d "%s"', $submittal->getReference(), $submittal->getRevision(), $submittal->getTitle()), $submittal->getDueDate()->setTime(0, 0), $today, 'lead_task', $submittal->getProject()->getManager(), sprintf('submittal:%d:%d', $submittal->getId(), $submittal->getRevision()));
+                }
+            }
+        }
+        if ($this->modules->isEnabled('site_safety_quality')) {
+            foreach ($this->correctiveActions->findBy(['status' => 'open'], ['id' => 'ASC']) as $action) {
+                if ($this->modules->isAvailableTo('site_safety_quality', $action->getAssignee())) {
+                    $this->remind($counts, $action->getAssignee(), 'safety_action', (int) $action->getId(), $action->getProject()->getId(), sprintf('Corrective action "%s"', mb_substr($action->getDescription(), 0, 80)), $action->getDueDate()->setTime(0, 0), $today, 'lead_task', $action->getProject()->getManager(), 'corrective_action:'.$action->getId());
+                }
+            }
         }
         if (!$this->modules->isEnabled('document_management')) {
             $this->entityManager->flush();
@@ -218,7 +251,7 @@ final class ReminderGenerator
     private function remindCompliance(array &$counts, \DateTimeImmutable $today): void
     {
         $window = (int) $this->modules->setting('subcontracting', 'compliance_warning_days');
-        foreach ($this->subcontracts->findBy(['status' => 'active']) as $agreement) {
+        foreach ($this->subcontracts->findBy(['status' => 'active'], ['id' => 'ASC']) as $agreement) {
             $owner = $agreement->getCreatedBy();
             if (!$this->modules->isAvailableTo('subcontracting', $owner) || !($this->preference($owner)?->isEnabled() ?? true)) {
                 continue;
@@ -236,6 +269,69 @@ final class ReminderGenerator
                     $this->notify($counts, $owner, Notification::OVERDUE, 'subcontract', (int) $agreement->getId(), $agreement->getProject()->getId(), sprintf('%s expired on %s; claims are blocked until it is renewed.', $label, $until), sprintf('compliance:%d:%d:expired', $agreement->getId(), $document->getId()));
                 } elseif ($days <= $window) {
                     $this->notify($counts, $owner, Notification::DUE_SOON, 'subcontract', (int) $agreement->getId(), $agreement->getProject()->getId(), sprintf('%s expires on %s.', $label, $until), sprintf('compliance:%d:%d:soon', $agreement->getId(), $document->getId()));
+                }
+            }
+        }
+    }
+
+    /**
+     * Bonds the client still holds that expire within the construction warning window, or have expired: whoever
+     * recorded the bond is told once per bond and state, so it can be extended or returned in time.
+     *
+     * @param array<string, int> $counts
+     */
+    private function remindBonds(array &$counts, \DateTimeImmutable $today): void
+    {
+        $window = (int) $this->modules->setting('construction', 'bond_warning_days');
+        foreach ($this->bonds->findBy(['status' => 'held'], ['id' => 'ASC']) as $bond) {
+            $owner = $bond->getRecordedBy();
+            if (!$this->modules->isAvailableTo('construction', $owner) || !($this->preference($owner)?->isEnabled() ?? true)) {
+                continue;
+            }
+            $days = (int) $today->diff($bond->getExpiresOn()->setTime(0, 0))->format('%r%a');
+            $label = sprintf('%s %s (%s)', match ($bond->getKind()) {
+                'bid' => 'Bid bond', 'performance' => 'Performance bond', 'advance_payment' => 'Advance payment guarantee', default => 'Retention bond',
+            }, $bond->getReference(), $bond->getIssuer());
+            $until = $bond->getExpiresOn()->format('Y-m-d');
+            $projectId = $bond->getProject()->getId();
+            if ($days < 0) {
+                $this->notify($counts, $owner, Notification::OVERDUE, 'contract_bond', (int) $bond->getId(), $projectId, sprintf('%s expired on %s and is still recorded as held.', $label, $until), sprintf('bond:%d:expired', $bond->getId()));
+            } elseif ($days <= $window) {
+                $this->notify($counts, $owner, Notification::DUE_SOON, 'contract_bond', (int) $bond->getId(), $projectId, sprintf('%s expires on %s.', $label, $until), sprintf('bond:%d:soon', $bond->getId()));
+            }
+        }
+    }
+
+    /**
+     * Service dates, inspection expiry and planned off-hire dates of equipment, sent to the person responsible for the
+     * machine within the module's reminder window and again once the date has passed (once per date and state).
+     *
+     * @param array<string, int> $counts
+     */
+    private function remindEquipment(array &$counts, \DateTimeImmutable $today): void
+    {
+        $window = (int) $this->modules->setting('equipment', 'reminder_days');
+        foreach ($this->equipment->findBy(['retired' => false], ['id' => 'ASC']) as $machine) {
+            $owner = $machine->getResponsible();
+            if ($owner === null || !$this->modules->isAvailableTo('equipment', $owner) || !($this->preference($owner)?->isEnabled() ?? true)) {
+                continue;
+            }
+            $dates = ['service' => [$machine->getNextServiceDate(), 'Service'], 'inspection' => [$machine->getInspectionValidUntil(), 'Inspection certificate']];
+            if ($machine->isOnHire()) {
+                $dates['off_hire'] = [$machine->getPlannedOffHireDate(), 'Planned off-hire'];
+            }
+            foreach ($dates as $key => [$date, $label]) {
+                if ($date === null) {
+                    continue;
+                }
+                $days = (int) $today->diff($date->setTime(0, 0))->format('%r%a');
+                $what = sprintf('%s of %s %s', $label, $machine->getCode(), $machine->getName());
+                $day = $date->format('Y-m-d');
+                if ($days < 0) {
+                    $message = $key === 'off_hire' ? sprintf('%s was due on %s; the machine is still on hire.', $what, $day) : sprintf('%s was due on %s.', $what, $day);
+                    $this->notify($counts, $owner, Notification::OVERDUE, 'equipment', (int) $machine->getId(), $machine->getCurrentProject()?->getId(), $message, sprintf('equipment:%d:%s:%s:overdue', $machine->getId(), $key, $day));
+                } elseif ($days <= $window) {
+                    $this->notify($counts, $owner, Notification::DUE_SOON, 'equipment', (int) $machine->getId(), $machine->getCurrentProject()?->getId(), sprintf('%s is due on %s.', $what, $day), sprintf('equipment:%d:%s:%s:soon', $machine->getId(), $key, $day));
                 }
             }
         }

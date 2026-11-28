@@ -27,6 +27,11 @@ class Warehouse
     #[ORM\Column(options: ['default' => true])]
     private bool $active = true;
 
+    /** Set when the location is a construction site store of this project. */
+    #[ORM\ManyToOne(targetEntity: Project::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    private ?Project $siteProject = null;
+
     #[ORM\Column]
     private \DateTimeImmutable $createdAt;
 
@@ -55,6 +60,15 @@ class Warehouse
         $this->address = $address;
         $this->active = $active;
         $this->updatedAt = new \DateTimeImmutable();
+        return $this;
+    }
+
+    public function getSiteProject(): ?Project { return $this->siteProject; }
+
+    public function makeSiteOf(?Project $project): static
+    {
+        $this->siteProject = $project;
+
         return $this;
     }
 }

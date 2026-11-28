@@ -132,6 +132,10 @@ final class FinancePostingService
                 'inventory_adjustment',
                 'purchase_price_variance',
                 'tax_payable',
+                'retention_receivable',
+                'retention_payable',
+                'advance_received',
+                'contract_wip',
             ], null);
         }
 
@@ -186,6 +190,10 @@ final class FinancePostingService
             'inventory_adjustment' => 'expense',
             'purchase_price_variance' => 'expense',
             'tax_payable' => 'liability',
+            'retention_receivable' => 'asset',
+            'retention_payable' => 'liability',
+            'advance_received' => 'liability',
+            'contract_wip' => 'asset',
         ];
         $mappings = [];
         foreach ($expectedTypes as $role => $expectedType) {

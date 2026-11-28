@@ -162,6 +162,26 @@ final class InventoryValuationService
         return $entry;
     }
 
+    /**
+     * Moves the stock's value with a transfer between warehouses at the source pool's average cost. No journal entry:
+     * both sides are the inventory account. Inert while valuation is off.
+     *
+     * @return array{0: InventoryValuation, 1: InventoryValuation}|null
+     */
+    public function recordTransfer(int $outMovementId, int $inMovementId, Product $product, Warehouse $from, Warehouse $to, int $quantity, \DateTimeImmutable $date): ?array
+    {
+        if (!$this->isEnabled()) {
+            return null;
+        }
+        [$value, $currency] = $this->issueValue($product, $from, $quantity);
+        $this->assertPoolCurrency($product, $to, $currency);
+
+        return [
+            $this->persistEntry($product, $from, InventoryValuation::TRANSFER, 'stock_movement', $outMovementId, -$quantity, -$value, $currency, $date),
+            $this->persistEntry($product, $to, InventoryValuation::TRANSFER, 'stock_movement', $inMovementId, $quantity, $value, $currency, $date),
+        ];
+    }
+
     /** @return array{0: int, 1: string} value removed and the pool currency */
     private function issueValue(Product $product, Warehouse $warehouse, int $quantity): array
     {

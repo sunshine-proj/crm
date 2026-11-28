@@ -40,6 +40,7 @@ final class ProgressBillingService
         private readonly InvoiceTaxService $tax,
         private readonly DocumentNumbering $numbering,
         private readonly FinancePostingService $postingService,
+        private readonly ConstructionLedger $ledger,
         private readonly EntityManagerInterface $entityManager,
         #[Autowire(service: 'monolog.logger.audit')] private readonly LoggerInterface $auditLogger,
     ) {
@@ -121,7 +122,7 @@ final class ProgressBillingService
         $reference = $this->requiredText($input['certificate_reference'] ?? null, 80, 'Certificate reference');
         $certifier = $this->requiredText($input['certifier_name'] ?? null, 180, 'Certifier name');
         $certifiedOn = $this->contracts->date($input['certified_on'] ?? null, 'Certification date');
-        $given = $this->amountsByItem($input['lines'] ?? [], 'certified_cumulative');
+        $given = $this->amountsByItem($input['lines'] ?? [], 'certified_cumulative', $this->itemsOf($application->getProject()));
         $certified = [];
         foreach ($application->getLines() as $line) {
             $amount = $given[$line['item_id']] ?? $line['claimed_cumulative_minor'];
@@ -134,14 +135,18 @@ final class ProgressBillingService
         if ($given !== []) {
             throw ConstructionRefused::invalid('Certified amounts can only be given for items of this application.');
         }
-        $total = array_sum($certified);
+        $materials = isset($input['materials_on_site']) ? $this->contracts->amount($input['materials_on_site'], 'Materials on site') : $application->getMaterialsClaimedMinor();
+        $total = array_sum($certified) + $materials;
         if ($total < 0) {
             throw ConstructionRefused::invalid('The certified value to date cannot be negative.');
         }
         $retention = $this->money->share($total, $application->getRetentionBp());
         $recovered = $this->advanceRecovered($this->contracts->contractFor($application->getProject()), $total, $application->getPreviousAdvanceRecoveredMinor());
-        ConstructionRefused::guard(static fn (): PaymentApplication => $application->certify($certified, $retention, $reference, $certifier, $certifiedOn, $actor, $recovered));
-        $this->entityManager->flush();
+        ConstructionRefused::guard(static fn (): PaymentApplication => $application->certify($certified, $retention, $reference, $certifier, $certifiedOn, $actor, $recovered, $materials));
+        $this->postingService->runAtomically(function () use ($application): void {
+            $this->entityManager->flush();
+            $this->ledger->postCertificate($application);
+        });
         $this->auditLogger->info('Payment application certified.', ['payment_application_id' => $application->getId(), 'project_id' => $application->getProject()->getId(), 'actor' => $actor->getUserIdentifier(), 'certified_minor' => $total, 'net_due_minor' => $application->getNetDueMinor()]);
 
         return $application;
@@ -295,9 +300,10 @@ final class ProgressBillingService
         foreach ($previous?->getLines() ?? [] as $line) {
             $previousByItem[$line['item_id']] = (int) $line['certified_cumulative_minor'];
         }
-        $claimed = $this->amountsByItem($input['lines'] ?? [], 'claimed_cumulative');
+        $contractItems = $this->items->findForContract($contract);
+        $claimed = $this->amountsByItem($input['lines'] ?? [], 'claimed_cumulative', $contractItems);
         $lines = [];
-        foreach ($this->items->findForContract($contract) as $item) {
+        foreach ($contractItems as $item) {
             $id = (int) $item->getId();
             $amount = $claimed[$id] ?? $previousByItem[$id] ?? 0;
             unset($claimed[$id]);
@@ -315,7 +321,17 @@ final class ProgressBillingService
         if (array_sum(array_column($lines, 'claimed_cumulative_minor')) < 0) {
             throw ConstructionRefused::invalid('The claimed value to date cannot be negative.');
         }
+        if (array_key_exists('materials_on_site', $input)) {
+            $materials = $input['materials_on_site'] === null || $input['materials_on_site'] === '' ? 0 : $this->contracts->amount($input['materials_on_site'], 'Materials on site');
+            ConstructionRefused::guard(static fn (): PaymentApplication => $application->claimMaterials($materials));
+        }
         ConstructionRefused::guard(static fn (): PaymentApplication => $application->claim($periodEnd, $lines));
+    }
+
+    /** @return list<ContractItem> */
+    private function itemsOf(Project $project): array
+    {
+        return $this->items->findForContract($this->contracts->contractFor($project));
     }
 
     /** @return array{item_id: int, code: string, description: string, item_amount_minor: int, previous_certified_minor: int, claimed_cumulative_minor: int, certified_cumulative_minor: null} */
@@ -332,9 +348,22 @@ final class ProgressBillingService
         ];
     }
 
-    /** @return array<int, int> */
-    private function amountsByItem(mixed $lines, string $field): array
+    /**
+     * Amounts per item from lines giving the amount ($field) or, for a measured item, the quantity done to date
+     * (claimed_quantity or certified_quantity), which is priced at the item's rate.
+     *
+     * @param list<ContractItem> $items
+     * @return array<int, int>
+     */
+    private function amountsByItem(mixed $lines, string $field, array $items = []): array
     {
+        $measured = [];
+        foreach ($items as $item) {
+            if ($item->isMeasured()) {
+                $measured[(int) $item->getId()] = $item;
+            }
+        }
+        $quantityField = str_replace('_cumulative', '_quantity', $field);
         if (!is_array($lines) || count($lines) > 500) {
             throw ConstructionRefused::invalid('Give at most 500 lines.');
         }
@@ -342,6 +371,15 @@ final class ProgressBillingService
         foreach ($lines as $line) {
             if (!is_array($line) || !isset($line['item_id']) || !is_int($line['item_id']) || isset($amounts[$line['item_id']])) {
                 throw ConstructionRefused::invalid(sprintf('Each line needs an item_id, once, and %s.', $field));
+            }
+            if (isset($line[$quantityField]) && !isset($line[$field])) {
+                $item = $measured[$line['item_id']] ?? throw ConstructionRefused::invalid('A quantity can only be given for a measured item.');
+                $quantity = is_string($line[$quantityField]) ? $this->money->parseQuantity($line[$quantityField]) : null;
+                if ($quantity === null) {
+                    throw ConstructionRefused::invalid(sprintf('The quantity for %s must be a number with at most three decimals.', $item->getCode()));
+                }
+                $amounts[$line['item_id']] = $this->contracts->extend($quantity, (int) $item->getRateMinor());
+                continue;
             }
             $amounts[$line['item_id']] = $this->contracts->amount($line[$field] ?? null, 'Line amount', true);
         }

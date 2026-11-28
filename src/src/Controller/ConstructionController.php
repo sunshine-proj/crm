@@ -10,6 +10,7 @@ use App\Dto\ContractItemInput;
 use App\Dto\CostAllocationInput;
 use App\Dto\CostCodeInput;
 use App\Dto\CostForecastInput;
+use App\Dto\EstimateConvertInput;
 use App\Entity\BudgetTransfer;
 use App\Entity\ChangeOrder;
 use App\Entity\ContractItem;
@@ -23,8 +24,11 @@ use App\Repository\ConstructionContractRepository;
 use App\Repository\ContractItemRepository;
 use App\Repository\CostCodeRepository;
 use App\Repository\CostForecastEntryRepository;
+use App\Repository\EstimateRepository;
+use App\Repository\TenderRepository;
 use App\Repository\ExpenseRepository;
 use App\Repository\TaskRepository;
+use App\Repository\PurchaseOrderRepository;
 use App\Service\Construction\BudgetTransferService;
 use App\Service\Construction\ChangeOrderService;
 use App\Service\Construction\ConstructionPdfService;
@@ -34,8 +38,15 @@ use App\Service\Construction\ConstructionRefused;
 use App\Service\Construction\ContractService;
 use App\Service\Construction\CostControlService;
 use App\Service\Construction\PortfolioService;
+use App\Service\Construction\CashFlowForecast;
+use App\Repository\SubcontractAgreementRepository;
+use App\Repository\SubcontractClaimRepository;
+use App\Service\Estimating\EstimatingService;
 use App\Service\Module\ModuleGate;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\ResponseHeaderBag;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Attribute\MapRequestPayload;
@@ -69,6 +80,14 @@ final class ConstructionController extends ConstructionApiController
         private readonly CostForecastEntryRepository $forecastHistory,
         private readonly ConstructionPdfService $pdf,
         private readonly PortfolioService $portfolio,
+        private readonly EstimatingService $estimating,
+        private readonly EstimateRepository $estimateRepository,
+        private readonly TenderRepository $tenderRepository,
+        private readonly CashFlowForecast $cashFlow,
+        private readonly SubcontractAgreementRepository $agreements,
+        private readonly SubcontractClaimRepository $claims,
+        private readonly PurchaseOrderRepository $purchaseOrders,
+        private readonly \Doctrine\ORM\EntityManagerInterface $entityManager,
     ) {
     }
 
@@ -211,6 +230,23 @@ final class ConstructionController extends ConstructionApiController
         });
     }
 
+    /** Charges a purchase order to a cost code (its project follows), or clears it; open orders are committed cost. */
+    #[Route('/purchase-orders/{id<\d+>}/allocation', name: 'allocations_purchase_order', methods: ['PUT'])]
+    public function allocatePurchaseOrder(int $id, #[MapRequestPayload] CostAllocationInput $input): Response
+    {
+        return $this->respond(function () use ($id, $input): array {
+            $order = $this->found($this->purchaseOrders->find($id), 'Purchase order');
+            $code = $input->cost_code_id !== null ? $this->found($this->costCodeRepository->find($input->cost_code_id), 'Cost code') : null;
+            if ($code !== null && $this->contracts->contractFor($code->getProject())->getCurrency() !== $order->getCurrency()) {
+                throw ConstructionRefused::invalid('The purchase order currency differs from the contract currency.');
+            }
+            $order->chargeTo($code);
+            $this->entityManager->flush();
+
+            return ['id' => $order->getId(), 'project_id' => $order->getProject()?->getId(), 'cost_code_id' => $order->getCostCode()?->getId()];
+        });
+    }
+
     #[Route('/projects/{id<\d+>}/cost-report', name: 'cost_report', methods: ['GET'])]
     public function costReport(int $id): Response
     {
@@ -231,10 +267,72 @@ final class ConstructionController extends ConstructionApiController
         });
     }
 
+    /** Won, not yet converted tender estimates of the project's client that can become its contract. */
+    #[Route('/projects/{id<\d+>}/importable-estimates', name: 'estimate_importable', methods: ['GET'])]
+    public function importableEstimates(int $id): Response
+    {
+        return $this->respond(function () use ($id): array {
+            $client = $this->project($id)->getClient();
+            $rows = [];
+            foreach ($this->tenderRepository->findBy(['result' => 'won']) as $tender) {
+                $estimate = $tender->getSubmittedEstimate();
+                if ($estimate !== null && $estimate->getStatus() === 'final' && $client !== null && $tender->getDeal()->getClient()->getId() === $client->getId()) {
+                    $rows[] = ['estimate_id' => $estimate->getId(), 'deal_title' => $tender->getDeal()->getTitle(), 'title' => $estimate->getTitle(), 'version' => $estimate->getVersion(), 'currency' => $estimate->getCurrency(), 'price' => $this->money->format((int) $tender->getSubmittedPriceMinor())];
+                }
+            }
+
+            return $rows;
+        });
+    }
+
+    /** Imports the submitted estimate of a won tender as the project's contract items and cost-code budgets. */
+    #[Route('/projects/{id<\d+>}/import-estimate', name: 'estimate_convert', methods: ['POST'])]
+    public function convertEstimate(int $id, #[MapRequestPayload] EstimateConvertInput $input): Response
+    {
+        return $this->respond(fn (User $user): array => $this->estimating->convert($this->found($this->estimateRepository->find((int) $input->estimate_id), 'Estimate'), $this->project($id), $user) + ['project_id' => $id], JsonResponse::HTTP_CREATED);
+    }
+
     #[Route('/portfolio', name: 'portfolio', methods: ['GET'])]
     public function portfolio(Request $request): Response
     {
         return $this->respond(fn (): array => $this->portfolio->overview($request->query->getBoolean('include_finished')));
+    }
+
+    #[Route('/portfolio/cash-flow', name: 'portfolio_cash_flow', methods: ['GET'])]
+    public function cashFlow(Request $request): Response
+    {
+        return $this->respond(fn (): array => $this->cashFlow->forecast(new \DateTimeImmutable('today'), $request->query->getInt('months', 6)));
+    }
+
+    /** Subcontract commitments per subcontractor across active subcontracts. */
+    #[Route('/portfolio/subcontractors', name: 'portfolio_subcontractors', methods: ['GET'])]
+    public function subcontractorCommitments(): Response
+    {
+        return $this->respond(function (): array {
+            $rows = [];
+            foreach ($this->agreements->findBy([], ['id' => 'ASC']) as $agreement) {
+                $latest = $this->claims->latestApproved($agreement);
+                $key = $agreement->getSupplier()->getId().'|'.$agreement->getCurrency();
+                $rows[$key] ??= ['supplier_id' => $agreement->getSupplier()->getId(), 'supplier_name' => $agreement->getSupplier()->getName(), 'currency' => $agreement->getCurrency(), 'subcontracts' => 0, 'value' => 0, 'approved' => 0, 'remaining' => 0, 'retention_held' => 0, 'open_claims' => 0];
+                $rows[$key]['subcontracts'] += $agreement->isActive() ? 1 : 0;
+                $rows[$key]['value'] += $agreement->getValueMinor();
+                $rows[$key]['approved'] += $latest?->getApprovedMinor() ?? 0;
+                $rows[$key]['remaining'] += $agreement->isActive() ? $agreement->getValueMinor() - ($latest?->getApprovedMinor() ?? 0) : 0;
+                $rows[$key]['retention_held'] += $latest?->getRetentionMinor() ?? 0;
+                $rows[$key]['open_claims'] += $this->claims->findOpen($agreement) !== null ? 1 : 0;
+            }
+            usort($rows, static fn (array $a, array $b): int => [$a['supplier_name'], $a['currency']] <=> [$b['supplier_name'], $b['currency']]);
+
+            $money = ['value', 'approved', 'remaining', 'retention_held'];
+
+            return array_map(function (array $row) use ($money): array {
+                foreach ($money as $field) {
+                    $row[$field] = $this->money->format($row[$field]);
+                }
+
+                return $row;
+            }, array_values($rows));
+        });
     }
 
     #[Route('/projects/{id<\d+>}/change-orders', name: 'change_orders_list', methods: ['GET'])]
@@ -278,6 +376,35 @@ final class ConstructionController extends ConstructionApiController
     public function withdrawChangeOrder(int $id): Response
     {
         return $this->respond(fn (): array => $this->presenter->changeOrder($this->changeOrders->withdraw($this->changeOrder($id))));
+    }
+
+    #[Route('/change-orders/{id<\d+>}/signed-copy', name: 'change_orders_signed_copy_upload', methods: ['POST'])]
+    public function attachSignedCopy(int $id, Request $request): Response
+    {
+        return $this->respond(function (User $user) use ($id, $request): array {
+            $file = $request->files->get('file');
+
+            return $this->presenter->changeOrder($this->changeOrders->attachSignedCopy($this->changeOrder($id), $file instanceof UploadedFile ? $file : null, $user));
+        });
+    }
+
+    #[Route('/change-orders/{id<\d+>}/signed-copy', name: 'change_orders_signed_copy_download', methods: ['GET'])]
+    public function signedCopy(int $id): Response
+    {
+        return $this->respond(function () use ($id): Response {
+            $changeOrder = $this->changeOrder($id);
+            $path = $this->changeOrders->signedCopyPath($changeOrder);
+            if (!is_file($path)) {
+                throw ConstructionRefused::notFound('The stored file is missing.');
+            }
+            $file = $changeOrder->getSignedCopy();
+            $response = new BinaryFileResponse($path);
+            $response->headers->set('Content-Type', (string) $file?->getMimeType());
+            $response->headers->set('X-Content-Type-Options', 'nosniff');
+            $response->setContentDisposition(ResponseHeaderBag::DISPOSITION_ATTACHMENT, (string) $file?->getOriginalName(), 'signed-copy');
+
+            return $response;
+        });
     }
 
     #[Route('/change-orders/{id<\d+>}/pdf', name: 'change_orders_pdf', methods: ['GET'])]

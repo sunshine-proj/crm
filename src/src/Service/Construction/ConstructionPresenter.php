@@ -67,6 +67,9 @@ final class ConstructionPresenter
             'code' => $item->getCode(),
             'description' => $item->getDescription(),
             'amount' => $this->money->format($item->getAmountMinor()),
+            'unit' => $item->getUnit(),
+            'quantity' => $item->getQuantityMilli() !== null ? $this->money->formatQuantity($item->getQuantityMilli()) : null,
+            'rate' => $item->getRateMinor() !== null ? $this->money->format($item->getRateMinor()) : null,
             'cost_code_id' => $item->getCostCode()?->getId(),
             'change_order_id' => $item->getChangeOrder()?->getId(),
             'is_variation' => $item->isVariation(),
@@ -102,6 +105,8 @@ final class ConstructionPresenter
             'cost_lines' => array_map(fn (array $line): array => ['cost_code_id' => $line['cost_code_id'], 'amount' => $this->money->format($line['amount_minor'])], $changeOrder->getCostLines()),
             'cost_total' => $this->money->format($changeOrder->getCostTotalMinor()),
             'time_impact_days' => $changeOrder->getTimeImpactDays(),
+            'priced_lines' => array_map(fn (array $line): array => ['description' => $line['description'], 'unit' => $line['unit'], 'quantity' => $this->money->formatQuantity($line['quantity_milli']), 'rate' => $this->money->format($line['rate_minor']), 'amount' => $this->money->format($line['amount_minor'])], $changeOrder->getPricedLines()),
+            'signed_copy' => $changeOrder->getSignedCopy() === null ? null : ['file_name' => $changeOrder->getSignedCopy()->getOriginalName(), 'sha256' => $changeOrder->getSignedCopy()->getSha256(), 'uploaded_by' => $changeOrder->getSignedCopy()->getUploadedBy()->getUserIdentifier(), 'uploaded_at' => $changeOrder->getSignedCopy()->getCreatedAt()->format(\DateTimeInterface::ATOM)],
             'client_reference' => $changeOrder->getClientReference(),
             'author_email' => $changeOrder->getAuthor()->getUserIdentifier(),
             'submitted_at' => $changeOrder->getSubmittedAt()?->format(\DateTimeInterface::ATOM),
@@ -136,6 +141,8 @@ final class ConstructionPresenter
                 'claimed_this_period' => $this->money->format($line['claimed_cumulative_minor'] - $line['previous_certified_minor']),
                 'certified_cumulative' => $line['certified_cumulative_minor'] !== null ? $this->money->format($line['certified_cumulative_minor']) : null,
             ], $application->getLines()),
+            'materials_on_site_claimed' => $this->money->format($application->getMaterialsClaimedMinor()),
+            'materials_on_site_certified' => $application->getMaterialsCertifiedMinor() !== null ? $this->money->format($application->getMaterialsCertifiedMinor()) : null,
             'claimed_to_date' => $this->money->format($application->getClaimedMinor()),
             'previous_certified' => $this->money->format($application->getPreviousCertifiedMinor()),
             'previous_retention' => $this->money->format($application->getPreviousRetentionMinor()),
@@ -198,6 +205,8 @@ final class ConstructionPresenter
             'subject' => $rfi->getSubject(),
             'question' => $rfi->getQuestion(),
             'addressed_to' => $rfi->getAddressedTo(),
+            'drawing_id' => $rfi->getDrawing()?->getId(),
+            'drawing_number' => $rfi->getDrawing()?->getNumber(),
             'due_date' => $rfi->getDueDate()->format('Y-m-d'),
             'overdue' => $rfi->isOverdueOn($today),
             'status' => $rfi->getStatus(),
@@ -225,6 +234,10 @@ final class ConstructionPresenter
             'responsible' => $item->getResponsible()?->getName() ?? 'Own team',
             'due_date' => $item->getDueDate()?->format('Y-m-d'),
             'overdue' => $item->isOverdueOn($today),
+            'drawing_id' => $item->getDrawing()?->getId(),
+            'drawing_number' => $item->getDrawing()?->getNumber(),
+            'pin_x' => $item->getPinXBp() !== null ? number_format($item->getPinXBp() / 100, 2, '.', '') : null,
+            'pin_y' => $item->getPinYBp() !== null ? number_format($item->getPinYBp() / 100, 2, '.', '') : null,
             'status' => $item->getStatus(),
             'defects_period' => $item->isDefectsPeriod(),
             'evidence' => $item->getEvidence(),
@@ -283,6 +296,51 @@ final class ConstructionPresenter
         ];
     }
 
+    public function variation(\App\Entity\SubcontractVariation $variation): array
+    {
+        return [
+            'id' => $variation->getId(),
+            'subcontract_id' => $variation->getAgreement()->getId(),
+            'reference' => $variation->getReference(),
+            'description' => $variation->getDescription(),
+            'amount' => $this->money->format($variation->getAmountMinor()),
+            'status' => $variation->getStatus(),
+            'proposed_by' => $variation->getProposedBy()->getUserIdentifier(),
+            'decided_by' => $variation->getDecidedBy()?->getUserIdentifier(),
+            'decided_at' => $variation->getDecidedAt()?->format(\DateTimeInterface::ATOM),
+            'decision_comment' => $variation->getDecisionComment(),
+            'created_at' => $variation->getCreatedAt()->format(\DateTimeInterface::ATOM),
+        ];
+    }
+
+    public function backCharge(\App\Entity\BackCharge $charge): array
+    {
+        return [
+            'id' => $charge->getId(),
+            'subcontract_id' => $charge->getAgreement()->getId(),
+            'description' => $charge->getDescription(),
+            'amount' => $this->money->format($charge->getAmountMinor()),
+            'charged_on' => $charge->getChargedOn()->format('Y-m-d'),
+            'status' => $charge->getStatus(),
+            'deducted_from_bill_id' => $charge->getDeductedFrom()?->getId(),
+            'recorded_by' => $charge->getRecordedBy()->getUserIdentifier(),
+        ];
+    }
+
+    public function rating(\App\Entity\SubcontractorRating $rating): array
+    {
+        return [
+            'id' => $rating->getId(),
+            'subcontract_id' => $rating->getAgreement()->getId(),
+            'subcontract_reference' => $rating->getAgreement()->getReference(),
+            'project_title' => $rating->getAgreement()->getProject()->getTitle(),
+            'scores' => $rating->getScores(),
+            'comment' => $rating->getComment(),
+            'rated_by' => $rating->getRatedBy()->getUserIdentifier(),
+            'updated_at' => $rating->getUpdatedAt()->format(\DateTimeInterface::ATOM),
+        ];
+    }
+
     public function document(SubcontractorDocument $document, \DateTimeImmutable $today): array
     {
         return [
@@ -292,6 +350,10 @@ final class ConstructionPresenter
             'reference' => $document->getReference(),
             'valid_until' => $document->getValidUntil()->format('Y-m-d'),
             'valid' => $document->isValidOn($today),
+            'review_status' => $document->getReviewStatus(),
+            'file_name' => $document->getFileName(),
+            'reviewed_by' => $document->getReviewedBy()?->getUserIdentifier(),
+            'review_note' => $document->getReviewNote(),
             'recorded_by' => $document->getRecordedBy()->getUserIdentifier(),
             'created_at' => $document->getCreatedAt()->format(\DateTimeInterface::ATOM),
         ];
@@ -321,6 +383,10 @@ final class ConstructionPresenter
             'remaining' => $this->money->format($agreement->isActive() ? $agreement->getValueMinor() - $approvedToDate : 0),
             'status' => $agreement->getStatus(),
             'required_documents' => $agreement->getRequiredDocuments(),
+            'payment_terms_days' => $agreement->getPaymentTermsDays(),
+            'start_date' => $agreement->getStartDate()?->format('Y-m-d'),
+            'end_date' => $agreement->getEndDate()?->format('Y-m-d'),
+            'cost_split' => array_map(fn (array $line): array => ['cost_code_id' => $line['cost_code_id'], 'value' => $this->money->format($line['value_minor'])], $agreement->getCostSplit()),
             'created_by' => $agreement->getCreatedBy()->getUserIdentifier(),
             'created_at' => $agreement->getCreatedAt()->format(\DateTimeInterface::ATOM),
         ];
@@ -332,6 +398,7 @@ final class ConstructionPresenter
                 'kind' => $row['kind'],
                 'reference' => $row['document']?->getReference(),
                 'valid_until' => $row['document']?->getValidUntil()->format('Y-m-d'),
+                'review_status' => $row['document']?->getReviewStatus(),
                 'valid' => $row['valid'],
             ], $compliance);
             $serialized['compliant'] = array_filter($compliance, static fn (array $row): bool => !$row['valid']) === [];

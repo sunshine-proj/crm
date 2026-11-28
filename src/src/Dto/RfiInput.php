@@ -24,6 +24,8 @@ final class RfiInput
         public readonly ?string $answered_on = null,
         #[Assert\Length(max: 2000)]
         public readonly ?string $reason = null,
+        #[Assert\Positive]
+        public readonly ?int $drawing_id = null,
     ) {
     }
 

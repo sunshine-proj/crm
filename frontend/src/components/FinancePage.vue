@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { hasModule, whenModule } from "../lib/modules";
 import SubcontractPayablesPanel from "./SubcontractPayablesPanel.vue";
+import ConstructionFinancePanel from "./ConstructionFinancePanel.vue";
 import { computed, onMounted, ref } from "vue";
 import { getOrganizationDefaultCurrency } from "../lib/organizationSettings";
 
 type Currency = { code: string; name: string; minor_unit: number };
 type Account = { id: number; code: string; name: string; type: string; active: boolean };
 type Period = { id: number; name: string; starts_on: string; ends_on: string; closed: boolean };
-type MappingRole = "accounts_receivable" | "revenue" | "cash" | "accounts_payable" | "project_expense" | "expense_payable" | "inventory" | "cost_of_sales" | "goods_received_not_invoiced" | "inventory_adjustment" | "purchase_price_variance" | "tax_payable";
+type MappingRole = "accounts_receivable" | "revenue" | "cash" | "accounts_payable" | "project_expense" | "expense_payable" | "inventory" | "cost_of_sales" | "goods_received_not_invoiced" | "inventory_adjustment" | "purchase_price_variance" | "tax_payable" | "retention_receivable" | "retention_payable" | "advance_received" | "contract_wip";
 type MappingResponse = { mappings: Record<MappingRole, number | null>; accounts: Account[] };
 type FinancialStatements = {
   currency: string;
@@ -71,11 +72,15 @@ const mappingRoles: { key: MappingRole; label: string }[] = [
   { key: "inventory_adjustment", label: "Inventory adjustments (expense)" },
   { key: "purchase_price_variance", label: "Purchase price variance (expense)" },
   { key: "tax_payable", label: "Tax payable (liability)" },
+  { key: "retention_receivable", label: "Construction: retention receivable (asset)" },
+  { key: "retention_payable", label: "Construction: retention payable (liability)" },
+  { key: "advance_received", label: "Construction: advance received (liability)" },
+  { key: "contract_wip", label: "Construction: contract work in progress (asset)" },
 ];
 const tab = ref<Tab>("Ledger");
 const currencies = ref<Currency[]>([]);
 const accounts = ref<Account[]>([]);
-const mappings = ref<Record<MappingRole, number | null>>({ accounts_receivable: null, revenue: null, cash: null, accounts_payable: null, project_expense: null, expense_payable: null, inventory: null, cost_of_sales: null, goods_received_not_invoiced: null, inventory_adjustment: null, purchase_price_variance: null, tax_payable: null });
+const mappings = ref<Record<MappingRole, number | null>>({ accounts_receivable: null, revenue: null, cash: null, accounts_payable: null, project_expense: null, expense_payable: null, inventory: null, cost_of_sales: null, goods_received_not_invoiced: null, inventory_adjustment: null, purchase_price_variance: null, tax_payable: null, retention_receivable: null, retention_payable: null, advance_received: null, contract_wip: null });
 const financialStatements = ref<FinancialStatements | null>(null);
 const reconciliation = ref<Reconciliation | null>(null);
 const periods = ref<Period[]>([]);
@@ -510,6 +515,7 @@ async function recordBillPayment(bill: Bill) {
 
     <template v-else-if="tab === 'Receivables & payables'">
       <SubcontractPayablesPanel v-if="hasModule('subcontracting')" @billed="loadFinance" />
+      <ConstructionFinancePanel v-if="hasModule('construction')" />
       <section class="finance-section">
         <div class="finance-section-heading"><div><p class="card-kicker">Accounts payable</p><h2>Record a vendor bill</h2></div></div>
         <form class="finance-inline-form finance-bill-form" @submit.prevent="createBill">

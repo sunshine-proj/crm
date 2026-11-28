@@ -4,10 +4,15 @@ import { apiRequest, errorText } from "../lib/api";
 import type { Contract, CostCode } from "../lib/construction";
 import { hasModule } from "../lib/modules";
 import { isQuantitySurveyorToken } from "../lib/session";
+import BondsPanel from "./BondsPanel.vue";
 import ChangeOrdersPanel from "./ChangeOrdersPanel.vue";
+import DrawingsPanel from "./DrawingsPanel.vue";
+import PlanningPanel from "./PlanningPanel.vue";
 import CrewTimePanel from "./CrewTimePanel.vue";
 import PunchListPanel from "./PunchListPanel.vue";
 import RfiPanel from "./RfiPanel.vue";
+import SafetyPanel from "./SafetyPanel.vue";
+import WarrantyPanel from "./WarrantyPanel.vue";
 import ConstructionCostPanel from "./ConstructionCostPanel.vue";
 import ProgressBillingPanel from "./ProgressBillingPanel.vue";
 import SiteDiaryPanel from "./SiteDiaryPanel.vue";
@@ -27,8 +32,12 @@ const tabs = computed(() => [
   "RFIs",
   "Punch list",
   ...(hasModule("time_tracking") ? ["Crew time"] : []),
+  ...(hasModule("planning") ? ["Planning"] : []),
+  ...(hasModule("drawings") ? ["Drawings"] : []),
+  ...(hasModule("site_safety_quality") ? ["Safety"] : []),
+  "Warranty",
 ]);
-const siteTabs = ["Site diary", "RFIs", "Punch list", "Crew time"];
+const siteTabs = ["Site diary", "RFIs", "Punch list", "Crew time", "Planning", "Drawings", "Safety", "Warranty"];
 const tab = ref(tabs.value[0]);
 const contract = ref<Contract | null>(null);
 const costCodes = ref<CostCode[]>([]);
@@ -76,11 +85,18 @@ watch(() => props.projectId, loadContract);
       <p class="sales-notice">Set up the contract under Cost control first.</p>
     </template>
     <ChangeOrdersPanel v-else-if="tab === 'Change orders' && contract" :project-id="projectId" :contract="contract" :cost-codes="costCodes" @changed="loadContract" />
-    <ProgressBillingPanel v-else-if="tab === 'Billing' && contract" :project-id="projectId" :contract="contract" @changed="loadContract" />
+    <template v-else-if="tab === 'Billing' && contract">
+      <ProgressBillingPanel :project-id="projectId" :contract="contract" @changed="loadContract" />
+      <BondsPanel :project-id="projectId" :contract="contract" />
+    </template>
     <SubcontractsPanel v-else-if="tab === 'Subcontracts' && contract" :project-id="projectId" :contract="contract" :cost-codes="costCodes" />
     <SiteDiaryPanel v-if="tab === 'Site diary'" :project-id="projectId" />
     <RfiPanel v-if="tab === 'RFIs'" :project-id="projectId" />
     <PunchListPanel v-if="tab === 'Punch list'" :project-id="projectId" />
     <CrewTimePanel v-if="tab === 'Crew time'" :project-id="projectId" />
+    <PlanningPanel v-if="tab === 'Planning'" :project-id="projectId" />
+    <DrawingsPanel v-if="tab === 'Drawings'" :project-id="projectId" />
+    <SafetyPanel v-if="tab === 'Safety'" :project-id="projectId" />
+    <WarrantyPanel v-if="tab === 'Warranty'" :project-id="projectId" />
   </section>
 </template>

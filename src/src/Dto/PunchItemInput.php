@@ -23,6 +23,10 @@ final class PunchItemInput
         public readonly ?string $evidence = null,
         #[Assert\Length(max: 2000)]
         public readonly ?string $reason = null,
+        #[Assert\Positive]
+        public readonly ?int $drawing_id = null,
+        public readonly ?string $pin_x = null,
+        public readonly ?string $pin_y = null,
     ) {
     }
 

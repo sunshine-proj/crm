@@ -41,6 +41,15 @@ class PurchaseOrder
     #[ORM\Column(length: 24)]
     private string $status = 'open';
 
+    /** Construction: the project and cost code the order is committed to. */
+    #[ORM\ManyToOne(targetEntity: Project::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    private ?Project $project = null;
+
+    #[ORM\ManyToOne(targetEntity: CostCode::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    private ?CostCode $costCode = null;
+
     #[ORM\Column(type: Types::DATE_IMMUTABLE)]
     private \DateTimeImmutable $orderedAt;
 
@@ -73,5 +82,16 @@ class PurchaseOrder
     public function getStatus(): string { return $this->status; }
     public function getOrderedAt(): \DateTimeImmutable { return $this->orderedAt; }
     public function setOrderNumber(string $orderNumber): static { $this->orderNumber = $orderNumber; return $this; }
+    public function getProject(): ?Project { return $this->project; }
+    public function getCostCode(): ?CostCode { return $this->costCode; }
+
+    public function chargeTo(?CostCode $costCode): static
+    {
+        $this->costCode = $costCode;
+        $this->project = $costCode?->getProject();
+
+        return $this;
+    }
+
     public function setStatus(string $status): static { $this->status = $status; $this->updatedAt = new \DateTimeImmutable(); return $this; }
 }

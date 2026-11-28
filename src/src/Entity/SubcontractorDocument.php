@@ -40,6 +40,29 @@ class SubcontractorDocument
     #[ORM\JoinColumn(nullable: false, onDelete: 'RESTRICT')]
     private User $recordedBy;
 
+    /** accepted counts towards compliance; a document with a file waits in pending_review for a second person. */
+    #[ORM\Column(length: 16, options: ['default' => 'accepted'])]
+    private string $reviewStatus = 'accepted';
+
+    #[ORM\Column(length: 48, nullable: true)]
+    private ?string $storedName = null;
+
+    #[ORM\Column(length: 255, nullable: true)]
+    private ?string $fileName = null;
+
+    #[ORM\Column(length: 120, nullable: true)]
+    private ?string $mimeType = null;
+
+    #[ORM\Column(length: 64, nullable: true)]
+    private ?string $sha256 = null;
+
+    #[ORM\ManyToOne(targetEntity: User::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    private ?User $reviewedBy = null;
+
+    #[ORM\Column(length: 500, nullable: true)]
+    private ?string $reviewNote = null;
+
     #[ORM\Column]
     private \DateTimeImmutable $createdAt;
 
@@ -67,5 +90,46 @@ class SubcontractorDocument
     public function getValidUntil(): \DateTimeImmutable { return $this->validUntil; }
     public function getRecordedBy(): User { return $this->recordedBy; }
     public function getCreatedAt(): \DateTimeImmutable { return $this->createdAt; }
-    public function isValidOn(\DateTimeImmutable $day): bool { return $this->validUntil >= $day->setTime(0, 0); }
+    public function isValidOn(\DateTimeImmutable $day): bool { return $this->reviewStatus === 'accepted' && $this->validUntil >= $day->setTime(0, 0); }
+    public function getReviewStatus(): string { return $this->reviewStatus; }
+    public function getStoredName(): ?string { return $this->storedName; }
+    public function getFileName(): ?string { return $this->fileName; }
+    public function getMimeType(): ?string { return $this->mimeType; }
+    public function getSha256(): ?string { return $this->sha256; }
+    public function getReviewedBy(): ?User { return $this->reviewedBy; }
+    public function getReviewNote(): ?string { return $this->reviewNote; }
+
+    /** Attaching the certificate itself sends the document to review; until a second person accepts it, it does not count. */
+    public function attachFile(StoredFile $file): static
+    {
+        if ($this->storedName !== null) {
+            throw new \DomainException('The document already has its file; record a renewal as a new document.');
+        }
+        $this->storedName = $file->storedName;
+        $this->fileName = $file->originalName;
+        $this->mimeType = $file->mimeType;
+        $this->sha256 = $file->sha256;
+        $this->reviewStatus = 'pending_review';
+
+        return $this;
+    }
+
+    public function review(bool $accept, string $note, User $reviewer): static
+    {
+        if ($this->reviewStatus !== 'pending_review') {
+            throw new \DomainException('Only a document waiting for review can be reviewed.');
+        }
+        if ($reviewer->getId() === $this->recordedBy->getId()) {
+            throw new \DomainException('Someone other than the person who recorded it reviews the document.');
+        }
+        $note = trim($note);
+        if (!$accept && $note === '') {
+            throw new \InvalidArgumentException('Say why the document is rejected.');
+        }
+        $this->reviewStatus = $accept ? 'accepted' : 'rejected';
+        $this->reviewedBy = $reviewer;
+        $this->reviewNote = $note === '' ? null : mb_substr($note, 0, 500);
+
+        return $this;
+    }
 }

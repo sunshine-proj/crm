@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
-import { apiRequest, downloadFile, errorText } from "../lib/api";
-import { changeOrderStatusLabels, originLabels, parseAmount, sumAmounts, type ChangeOrder, type Contract, type CostCode } from "../lib/construction";
+import { apiRequest, apiUpload, downloadFile, errorText } from "../lib/api";
+import { changeOrderStatusLabels, originLabels, parseAmount, pricedLineAmount, pricedLinesPayload, sumAmounts, type ChangeOrder, type PricedLineRow, type Contract, type CostCode } from "../lib/construction";
 
 const props = defineProps<{ projectId: number; contract: Contract; costCodes: CostCode[] }>();
 const emit = defineEmits<{ changed: [] }>();
@@ -12,7 +12,8 @@ const notice = ref("");
 const isSaving = ref(false);
 const editingId = ref<number | null>(null);
 const comments = reactive<Record<number, string>>({});
-const form = reactive({ title: "", description: "", origin: "client_instruction" as ChangeOrder["origin"], revenue: "", time_impact_days: "0", client_reference: "", lines: [] as { cost_code_id: string; amount: string }[] });
+const form = reactive({ title: "", description: "", origin: "client_instruction" as ChangeOrder["origin"], revenue: "", time_impact_days: "0", client_reference: "", lines: [] as { cost_code_id: string; amount: string }[], priced: [] as PricedLineRow[] });
+const signedFiles = reactive<Record<number, File | null>>({});
 const costTotal = computed(() => sumAmounts(form.lines.filter((line) => line.amount.trim() !== "").map((line) => line.amount.trim())));
 const codeLabel = (id: number) => props.costCodes.find((code) => code.id === id)?.code ?? `#${id}`;
 
@@ -26,7 +27,7 @@ async function load() {
 
 function reset() {
   editingId.value = null;
-  Object.assign(form, { title: "", description: "", origin: "client_instruction", revenue: "", time_impact_days: "0", client_reference: "", lines: [] });
+  Object.assign(form, { title: "", description: "", origin: "client_instruction", revenue: "", time_impact_days: "0", client_reference: "", lines: [], priced: [] });
 }
 
 function edit(order: ChangeOrder) {
@@ -34,6 +35,7 @@ function edit(order: ChangeOrder) {
   Object.assign(form, {
     title: order.title, description: order.description, origin: order.origin, revenue: order.revenue, time_impact_days: String(order.time_impact_days),
     client_reference: order.client_reference ?? "", lines: order.cost_lines.map((line) => ({ cost_code_id: String(line.cost_code_id), amount: line.amount })),
+    priced: order.priced_lines.map((line) => ({ description: line.description, unit: line.unit, quantity: line.quantity, rate: line.rate })),
   });
 }
 
@@ -59,6 +61,11 @@ function save() {
     errorMessage.value = "Amounts may be negative but need at most two decimals, and each cost line needs a cost code.";
     return;
   }
+  const priced = pricedLinesPayload(form.priced);
+  if (typeof priced === "string") {
+    errorMessage.value = priced;
+    return;
+  }
   if (!/^-?\d{1,4}$/.test(form.time_impact_days.trim())) {
     errorMessage.value = "Time impact is a whole number of days.";
     return;
@@ -67,6 +74,7 @@ function save() {
     title: form.title, description: form.description, origin: form.origin, revenue, time_impact_days: Number(form.time_impact_days),
     client_reference: form.client_reference.trim() || null,
     cost_lines: form.lines.map((line) => ({ cost_code_id: Number(line.cost_code_id), amount: line.amount.trim() })),
+    priced_lines: priced,
   };
   const id = editingId.value;
   return run(async () => {
@@ -92,6 +100,26 @@ async function downloadPdf(order: ChangeOrder) {
   }
 }
 
+function attachSigned(order: ChangeOrder) {
+  const file = signedFiles[order.id];
+  if (!file) return;
+  const data = new FormData();
+  data.append("file", file);
+  return run(async () => {
+    await apiUpload(`/construction/change-orders/${order.id}/signed-copy`, data, "Unable to upload the signed copy.");
+    signedFiles[order.id] = null;
+  }, `Signed copy of ${order.reference} stored.`);
+}
+
+async function downloadSigned(order: ChangeOrder) {
+  errorMessage.value = "";
+  try {
+    await downloadFile(`/construction/change-orders/${order.id}/signed-copy`, order.signed_copy?.file_name ?? `${order.reference.toLowerCase()}-signed`, "Unable to download the signed copy.");
+  } catch (error) {
+    errorMessage.value = errorText(error, "Unable to download the signed copy.");
+  }
+}
+
 onMounted(load);
 </script>
 
@@ -111,6 +139,22 @@ onMounted(load);
           <div><label for="co-reference">Client reference</label><input id="co-reference" v-model="form.client_reference" maxlength="120" /></div>
           <div class="construction-wide"><label for="co-description">Description</label><textarea id="co-description" v-model="form.description" rows="3" maxlength="10000" /></div>
         </div>
+        <fieldset class="dms-fieldset">
+          <legend>Priced items <span class="muted">· when given, their total is the price change</span></legend>
+          <div v-for="(line, index) in form.priced" :key="index" class="construction-line">
+            <label :for="`co-priced-desc-${index}`" class="sr-only">Description</label>
+            <input :id="`co-priced-desc-${index}`" v-model="line.description" required maxlength="255" placeholder="Description" />
+            <label :for="`co-priced-unit-${index}`" class="sr-only">Unit</label>
+            <input :id="`co-priced-unit-${index}`" v-model="line.unit" required maxlength="16" placeholder="Unit" size="5" />
+            <label :for="`co-priced-qty-${index}`" class="sr-only">Quantity</label>
+            <input :id="`co-priced-qty-${index}`" v-model="line.quantity" required inputmode="decimal" placeholder="Quantity" size="8" />
+            <label :for="`co-priced-rate-${index}`" class="sr-only">Rate</label>
+            <input :id="`co-priced-rate-${index}`" v-model="line.rate" required inputmode="decimal" placeholder="Rate (negative to omit)" size="10" />
+            <span class="muted">{{ pricedLineAmount(line.quantity, line.rate) ?? "—" }}</span>
+            <button class="edit-button danger-button" type="button" @click="form.priced.splice(index, 1)">Remove</button>
+          </div>
+          <button class="edit-button" type="button" @click="form.priced.push({ description: '', unit: '', quantity: '', rate: '' })">Add priced item</button>
+        </fieldset>
         <fieldset class="dms-fieldset">
           <legend>Budget adjustments <span v-if="costTotal" class="muted">· total {{ costTotal }}</span></legend>
           <div v-for="(line, index) in form.lines" :key="index" class="construction-line">
@@ -142,6 +186,14 @@ onMounted(load);
             <template v-if="order.cost_lines.length"> ({{ order.cost_lines.map((line) => `${codeLabel(line.cost_code_id)} ${line.amount}`).join(", ") }})</template>
             · {{ order.time_impact_days }} day{{ Math.abs(order.time_impact_days) === 1 ? "" : "s" }}
           </p>
+          <ul v-if="order.priced_lines.length" class="detail-list">
+            <li v-for="(line, index) in order.priced_lines" :key="index">{{ line.description }}: {{ line.quantity }} {{ line.unit }} × {{ line.rate }} = {{ line.amount }}</li>
+          </ul>
+          <p v-if="order.signed_copy" class="muted">Signed copy {{ order.signed_copy.file_name }} · {{ order.signed_copy.uploaded_by }} · {{ order.signed_copy.uploaded_at.slice(0, 10) }}</p>
+          <div v-else-if="order.status === 'approved'" class="construction-decision">
+            <label :for="`co-signed-${order.id}`">Client's signed copy (PDF or image)</label>
+            <input :id="`co-signed-${order.id}`" type="file" accept="application/pdf,image/jpeg,image/png" @change="signedFiles[order.id] = ($event.target as HTMLInputElement).files?.[0] ?? null" />
+          </div>
           <p v-if="order.decided_by" class="muted">{{ changeOrderStatusLabels[order.status] }} by {{ order.decided_by }}<template v-if="order.decision_comment"> · {{ order.decision_comment }}</template></p>
           <div v-if="order.status === 'submitted'" class="construction-decision">
             <label :for="`co-comment-${order.id}`">Decision note (required to reject)</label>
@@ -150,6 +202,8 @@ onMounted(load);
         </div>
         <div class="construction-actions">
           <button class="edit-button" type="button" @click="downloadPdf(order)">PDF</button>
+          <button v-if="order.signed_copy" class="edit-button" type="button" @click="downloadSigned(order)">Signed copy</button>
+          <button v-else-if="order.status === 'approved'" class="edit-button" type="button" :disabled="isSaving || !signedFiles[order.id]" @click="attachSigned(order)">Store signed copy</button>
           <template v-if="order.status === 'draft'">
             <button class="edit-button" type="button" :disabled="isSaving" @click="edit(order)">Edit</button>
             <button class="edit-button" type="button" :disabled="isSaving" @click="act(order, 'submit')">Submit</button>

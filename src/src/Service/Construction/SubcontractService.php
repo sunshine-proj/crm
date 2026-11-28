@@ -67,6 +67,7 @@ final class SubcontractService
             $actor,
         ));
         ConstructionRefused::guard(fn (): SubcontractAgreement => $agreement->requireDocuments($this->documentKinds($input['required_documents'] ?? ['insurance'])));
+        $this->applyTerms($agreement, $input);
         $this->entityManager->persist($agreement);
         try {
             $this->entityManager->flush();
@@ -92,6 +93,7 @@ final class SubcontractService
         if (array_key_exists('required_documents', $input)) {
             ConstructionRefused::guard(fn (): SubcontractAgreement => $agreement->requireDocuments($this->documentKinds($input['required_documents'])));
         }
+        $this->applyTerms($agreement, $input);
         if (($input['status'] ?? null) === 'closed') {
             if ($this->claims->findOpen($agreement) !== null) {
                 throw new ConstructionRefused('Decide the open claim before closing the subcontract.');
@@ -192,6 +194,37 @@ final class SubcontractService
         $this->entityManager->flush();
 
         return $claim;
+    }
+
+    /**
+     * Payment terms, start and end dates, and the split over cost codes; each key present replaces what is there.
+     *
+     * @param array<string, mixed> $input payment_terms_days, start_date, end_date, cost_split [{cost_code_id, value}] ([] for a single cost code)
+     */
+    private function applyTerms(SubcontractAgreement $agreement, array $input): void
+    {
+        if (array_key_exists('payment_terms_days', $input) || array_key_exists('start_date', $input) || array_key_exists('end_date', $input)) {
+            $days = array_key_exists('payment_terms_days', $input) ? $input['payment_terms_days'] : $agreement->getPaymentTermsDays();
+            if ($days !== null && !is_int($days)) {
+                throw ConstructionRefused::invalid('Payment terms are a whole number of days.');
+            }
+            $start = array_key_exists('start_date', $input) ? $this->contracts->optionalDate($input['start_date'], 'Start date') : $agreement->getStartDate();
+            $end = array_key_exists('end_date', $input) ? $this->contracts->optionalDate($input['end_date'], 'End date') : $agreement->getEndDate();
+            ConstructionRefused::guard(static fn (): SubcontractAgreement => $agreement->setTerms($days, $start, $end));
+        }
+        if (isset($input['cost_split'])) {
+            if (!is_array($input['cost_split'])) {
+                throw ConstructionRefused::invalid('The cost split is a list of cost codes with values.');
+            }
+            $lines = [];
+            foreach ($input['cost_split'] as $line) {
+                if (!is_array($line) || !is_int($line['cost_code_id'] ?? null)) {
+                    throw ConstructionRefused::invalid('Each split line needs a cost_code_id and a value.');
+                }
+                $lines[] = ['cost_code' => $this->contracts->costCodeOf($agreement->getProject(), $line['cost_code_id']), 'value_minor' => $this->contracts->amount($line['value'] ?? null, 'Split value')];
+            }
+            ConstructionRefused::guard(static fn (): SubcontractAgreement => $agreement->split($lines));
+        }
     }
 
     /** @return list<string> */

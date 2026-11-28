@@ -31,6 +31,14 @@ final class AccountMappingsInput
         public ?int $purchase_price_variance = null,
         #[Assert\Positive]
         public ?int $tax_payable = null,
+        #[Assert\Positive]
+        public ?int $retention_receivable = null,
+        #[Assert\Positive]
+        public ?int $retention_payable = null,
+        #[Assert\Positive]
+        public ?int $advance_received = null,
+        #[Assert\Positive]
+        public ?int $contract_wip = null,
     ) {
     }
 
@@ -50,6 +58,10 @@ final class AccountMappingsInput
             'inventory_adjustment' => $this->inventory_adjustment,
             'purchase_price_variance' => $this->purchase_price_variance,
             'tax_payable' => $this->tax_payable,
+            'retention_receivable' => $this->retention_receivable,
+            'retention_payable' => $this->retention_payable,
+            'advance_received' => $this->advance_received,
+            'contract_wip' => $this->contract_wip,
         ];
     }
 }

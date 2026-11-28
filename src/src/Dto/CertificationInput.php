@@ -18,6 +18,8 @@ final class CertificationInput
         /** @var list<array<string, mixed>> */
         #[Assert\Count(max: 500)]
         public readonly array $lines = [],
+        /** Materials on site as certified; default: as claimed. */
+        public readonly ?string $materials_on_site = null,
     ) {
     }
 

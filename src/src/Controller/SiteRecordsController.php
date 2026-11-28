@@ -5,13 +5,17 @@ namespace App\Controller;
 use App\Dto\CrewTimeInput;
 use App\Dto\PunchItemInput;
 use App\Dto\RfiInput;
+use App\Dto\WarrantyClaimInput;
 use App\Entity\CrewTimesheet;
 use App\Entity\PunchItem;
 use App\Entity\Rfi;
 use App\Entity\User;
+use App\Entity\WarrantyClaim;
 use App\Repository\CrewTimesheetRepository;
 use App\Repository\PunchItemRepository;
 use App\Repository\RfiRepository;
+use App\Repository\WarrantyClaimRepository;
+use App\Service\Safety\SafetyPresenter;
 use App\Service\Construction\ConstructionPresenter;
 use App\Service\Construction\ConstructionRefused;
 use App\Service\Construction\CrewTimeService;
@@ -41,6 +45,8 @@ final class SiteRecordsController extends ConstructionApiController
         private readonly CrewTimesheetRepository $crewSheets,
         private readonly SiteAccess $siteAccess,
         private readonly ConstructionPresenter $presenter,
+        private readonly WarrantyClaimRepository $warranty,
+        private readonly SafetyPresenter $safetyPresenter,
     ) {
     }
 
@@ -109,6 +115,29 @@ final class SiteRecordsController extends ConstructionApiController
     public function recordCrewTime(int $id, #[MapRequestPayload] CrewTimeInput $input): Response
     {
         return $this->respond(fn (User $user): array => $this->presenter->crewSheet($this->crewTime->record($this->project($id), $input->toArray(), $user, $this->today())), JsonResponse::HTTP_CREATED);
+    }
+
+    #[Route('/projects/{id<\d+>}/warranty-claims', name: 'warranty_list', methods: ['GET'])]
+    public function warrantyClaims(int $id): Response
+    {
+        return $this->respond(function (User $user) use ($id): array {
+            $project = $this->project($id);
+            $canWrite = $this->records->canWrite($project, $user);
+
+            return ['can_write' => $canWrite, 'items' => array_map(fn (WarrantyClaim $claim): array => $this->safetyPresenter->warranty($claim, $canWrite), $this->warranty->findBy(['project' => $project], ['number' => 'DESC']))];
+        });
+    }
+
+    #[Route('/projects/{id<\d+>}/warranty-claims', name: 'warranty_create', methods: ['POST'])]
+    public function raiseWarranty(int $id, #[MapRequestPayload] WarrantyClaimInput $input): Response
+    {
+        return $this->respond(fn (User $user): array => $this->safetyPresenter->warranty($this->records->raiseWarrantyClaim($this->project($id), $input->toArray(), $user), true), JsonResponse::HTTP_CREATED);
+    }
+
+    #[Route('/warranty-claims/{id<\d+>}/actions', name: 'warranty_progress', methods: ['POST'])]
+    public function progressWarranty(int $id, #[MapRequestPayload] WarrantyClaimInput $input): Response
+    {
+        return $this->respond(fn (User $user): array => $this->safetyPresenter->warranty($this->records->progressWarrantyClaim($this->found($this->warranty->find($id), 'Warranty claim'), $input->toArray(), $user), true));
     }
 
     /** @param list<string> $allowed */

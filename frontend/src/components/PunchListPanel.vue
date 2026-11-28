@@ -2,6 +2,8 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { apiRequest, errorText } from "../lib/api";
 import { punchStatusLabels, type PunchItem, type PunchStatus } from "../lib/construction";
+import { hasModule } from "../lib/modules";
+import SitePhotos from "./SitePhotos.vue";
 
 const props = defineProps<{ projectId: number }>();
 type Supplier = { id: number; code: string; name: string };
@@ -13,7 +15,8 @@ const errorMessage = ref("");
 const notice = ref("");
 const isSaving = ref(false);
 const editingId = ref<number | null>(null);
-const emptyForm = () => ({ title: "", description: "", location: "", supplier_id: "", due_date: "" });
+const emptyForm = () => ({ title: "", description: "", location: "", supplier_id: "", due_date: "", drawing_id: "", pin_x: "", pin_y: "" });
+const drawings = ref<{ id: number; number: string; title: string }[]>([]);
 const form = reactive(emptyForm());
 const notes = reactive<Record<number, string>>({});
 const counts = computed(() => ({ open: items.value.filter((item) => item.status !== "closed").length, overdue: items.value.filter((item) => item.overdue).length }));
@@ -24,6 +27,7 @@ async function load() {
     canWrite.value = result.can_write;
     items.value = result.items;
     if (canWrite.value && suppliers.value.length === 0) suppliers.value = await apiRequest<Supplier[]>("/inventory/suppliers").catch(() => []);
+    if (hasModule("drawings") && drawings.value.length === 0) drawings.value = (await apiRequest<{ items: { id: number; number: string; title: string }[] }>(`/construction/projects/${props.projectId}/drawings`).catch(() => ({ items: [] }))).items;
   } catch (error) {
     errorMessage.value = errorText(error, "Unable to load the punch list.");
   }
@@ -46,11 +50,11 @@ async function run(action: () => Promise<unknown>, done: string) {
 
 function edit(item: PunchItem) {
   editingId.value = item.id;
-  Object.assign(form, { title: item.title, description: item.description, location: item.location, supplier_id: item.supplier_id ? String(item.supplier_id) : "", due_date: item.due_date ?? "" });
+  Object.assign(form, { title: item.title, description: item.description, location: item.location, supplier_id: item.supplier_id ? String(item.supplier_id) : "", due_date: item.due_date ?? "", drawing_id: item.drawing_id ? String(item.drawing_id) : "", pin_x: item.pin_x ?? "", pin_y: item.pin_y ?? "" });
 }
 
 function save() {
-  const body = { title: form.title, description: form.description, location: form.location, supplier_id: form.supplier_id ? Number(form.supplier_id) : null, due_date: form.due_date || null };
+  const body = { title: form.title, description: form.description, location: form.location, supplier_id: form.supplier_id ? Number(form.supplier_id) : null, due_date: form.due_date || null, ...(form.drawing_id ? { drawing_id: Number(form.drawing_id), pin_x: form.pin_x.trim(), pin_y: form.pin_y.trim() } : {}) };
   const id = editingId.value;
   return run(async () => {
     await apiRequest(id ? `/construction/punch-items/${id}/actions` : `/construction/projects/${props.projectId}/punch-items`, { method: "POST", body: JSON.stringify(id ? { action: "edit", ...body } : body) });
@@ -82,6 +86,10 @@ onMounted(load);
         <div><label for="punch-location">Location</label><input id="punch-location" v-model="form.location" required maxlength="180" placeholder="Level 2, bathroom 2.04" /></div>
         <div><label for="punch-supplier">Responsible</label><select id="punch-supplier" v-model="form.supplier_id"><option value="">Own team</option><option v-for="supplier in suppliers" :key="supplier.id" :value="String(supplier.id)">{{ supplier.name }}</option></select></div>
         <div><label for="punch-due">Fix by</label><input id="punch-due" v-model="form.due_date" type="date" /></div>
+        <template v-if="drawings.length">
+          <div><label for="punch-drawing">Pin on drawing</label><select id="punch-drawing" v-model="form.drawing_id"><option value="">None</option><option v-for="drawing in drawings" :key="drawing.id" :value="String(drawing.id)">{{ drawing.number }} {{ drawing.title }}</option></select></div>
+          <template v-if="form.drawing_id"><div><label for="punch-x">Across (%)</label><input id="punch-x" v-model="form.pin_x" required inputmode="decimal" /></div><div><label for="punch-y">Down (%)</label><input id="punch-y" v-model="form.pin_y" required inputmode="decimal" /></div></template>
+        </template>
         <div class="construction-wide"><label for="punch-description">Details</label><textarea id="punch-description" v-model="form.description" rows="2" maxlength="10000" /></div>
         <button class="edit-button" type="submit" :disabled="isSaving">{{ editingId ? "Save" : "Raise defect" }}</button>
         <button v-if="editingId" class="edit-button" type="button" @click="editingId = null; Object.assign(form, emptyForm())">Cancel</button>
@@ -98,6 +106,8 @@ onMounted(load);
           <p class="card-kicker">{{ item.reference }} · {{ item.location }} · {{ item.responsible }}<template v-if="item.due_date"> · fix by {{ item.due_date }}</template><template v-if="item.defects_period"> · defects period</template></p>
           <h4>{{ item.title }} <span class="status-pill">{{ punchStatusLabels[item.status] }}</span> <span v-if="item.overdue" class="time-over-text">overdue</span></h4>
           <p v-if="item.description" class="muted dms-prewrap">{{ item.description }}</p>
+          <p v-if="item.drawing_number" class="muted">Pinned on {{ item.drawing_number }} at {{ item.pin_x }}% across, {{ item.pin_y }}% down</p>
+          <SitePhotos v-if="hasModule('drawings')" :project-id="projectId" subject-type="punch_item" :subject-id="item.id" :can-add="item.can_edit && item.status !== 'closed'" />
           <p v-if="item.evidence" class="dms-prewrap"><strong>Closed by {{ item.closed_by }}:</strong> {{ item.evidence }}</p>
           <div v-if="item.can_edit && item.status !== 'open'" class="construction-decision">
             <label :for="`punch-note-${item.id}`">{{ item.status === "ready_for_inspection" ? "Inspection evidence (to close) or reason (to reopen)" : "Reason to reopen" }}</label>

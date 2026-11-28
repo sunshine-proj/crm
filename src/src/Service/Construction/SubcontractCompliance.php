@@ -38,12 +38,12 @@ final class SubcontractCompliance
      */
     public function status(SubcontractAgreement $agreement, \DateTimeImmutable $day): array
     {
-        $latest = $this->documents->latestByKind($agreement->getSupplier());
+        $chosen = $this->documents->latestByKind($agreement->getSupplier());
 
         return array_map(static fn (string $kind): array => [
             'kind' => $kind,
-            'document' => $latest[$kind] ?? null,
-            'valid' => isset($latest[$kind]) && $latest[$kind]->isValidOn($day),
+            'document' => $chosen[$kind] ?? null,
+            'valid' => isset($chosen[$kind]) && $chosen[$kind]->isValidOn($day),
         ], $agreement->getRequiredDocuments());
     }
 

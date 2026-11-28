@@ -4,7 +4,7 @@ namespace App\Dto;
 
 use Symfony\Component\Validator\Constraints as Assert;
 
-/** Original contract (bill) item. */
+/** Original contract (bill) item: a lump sum (amount) or measured (unit, quantity, rate; amount = quantity × rate). */
 final class ContractItemInput
 {
     public function __construct(
@@ -17,6 +17,10 @@ final class ContractItemInput
         public readonly ?string $amount = null,
         #[Assert\Positive]
         public readonly ?int $cost_code_id = null,
+        #[Assert\Length(max: 16)]
+        public readonly ?string $unit = null,
+        public readonly ?string $quantity = null,
+        public readonly ?string $rate = null,
     ) {
     }
 

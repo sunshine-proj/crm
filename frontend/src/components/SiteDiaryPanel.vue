@@ -3,6 +3,7 @@ import { computed, onMounted, reactive, ref } from "vue";
 import { apiRequest, errorText } from "../lib/api";
 import { diarySections, workforcePayload, type DiaryEntry, type DiaryList, type SubcontractClaim } from "../lib/construction";
 import { hasModule } from "../lib/modules";
+import SitePhotos from "./SitePhotos.vue";
 
 const props = defineProps<{ projectId: number }>();
 
@@ -147,6 +148,7 @@ onMounted(load);
           <p class="card-kicker">{{ entry.entry_date }} · {{ entry.author_email }} · {{ entry.headcount }} on site<template v-if="entry.weather"> · {{ entry.weather }}</template></p>
           <h4>{{ entry.work_done || "No work recorded" }} <span v-if="entry.signed_off_at" class="status-pill">signed off by {{ entry.signed_off_by }}</span></h4>
           <p v-if="entry.workforce.length" class="muted">{{ entry.workforce.map((row) => `${row.trade}${row.company ? ` (${row.company})` : ""}: ${row.headcount}`).join(" · ") }}</p>
+          <SitePhotos v-if="hasModule('drawings')" :project-id="projectId" subject-type="diary" :subject-id="entry.id" :can-add="diary?.can_write ?? false" />
           <dl class="construction-diary-detail">
             <template v-for="section in diarySections.filter((item) => item.key !== 'work_done' && entry[item.key])" :key="section.key"><dt>{{ section.label }}</dt><dd class="dms-prewrap">{{ entry[section.key] }}</dd></template>
           </dl>

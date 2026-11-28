@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { apiRequest, errorText } from "../lib/api";
-import { amountTone, parseAmount, transferStatusLabels, type Allocations, type BudgetTransfer, type Contract, type CostCode, type CostReport, type CostSources, type CostRow, type ForecastEntry } from "../lib/construction";
+import { amountTone, parseAmount, templateLines, transferStatusLabels, type Allocations, type CostCodeTemplate, type BudgetTransfer, type Contract, type CostCode, type CostReport, type CostSources, type CostRow, type ForecastEntry } from "../lib/construction";
 import { hasModule } from "../lib/modules";
+
+type Importable = { estimate_id: number; deal_title: string; title: string; version: number; currency: string; price: string };
 
 const props = defineProps<{ projectId: number; contract: Contract | null; costCodes: CostCode[] }>();
 const emit = defineEmits<{ changed: [] }>();
@@ -18,8 +20,12 @@ const transfer = reactive({ from: "", to: "", amount: "", reason: "" });
 const transferComments = reactive<Record<number, string>>({});
 const history = ref<{ code: CostCode; entries: ForecastEntry[] } | null>(null);
 const sources = ref<{ row: CostRow; data: CostSources } | null>(null);
+const importable = ref<Importable[]>([]);
 const newItem = reactive({ code: "", description: "", amount: "", cost_code_id: "" });
 const newCode = reactive({ code: "", name: "", budget: "" });
+const templates = ref<CostCodeTemplate[]>([]);
+const templateId = ref("");
+const templateName = ref("");
 const forecasts = reactive<Record<number, string>>({});
 const budgets = reactive<Record<number, string>>({});
 const locked = computed(() => props.contract?.billing_started ?? false);
@@ -54,7 +60,9 @@ async function loadReport() {
     ]);
     report.value = loadedReport;
     allocations.value = loadedAllocations;
+    importable.value = hasModule("estimating") && props.contract.items.length === 0 ? await apiRequest<Importable[]>(`${base.value}/importable-estimates`).catch(() => []) : [];
     transfers.value = loadedTransfers;
+    templates.value = await apiRequest<CostCodeTemplate[]>("/construction/cost-code-templates").catch(() => []);
   } catch (error) {
     errorMessage.value = errorText(error, "Unable to load the cost report.");
   }
@@ -103,6 +111,29 @@ function addCostCode() {
   }, "Cost code added.");
 }
 
+async function applyTemplate() {
+  const template = templates.value.find((item) => String(item.id) === templateId.value);
+  if (!template) return;
+  let message = "";
+  await run(async () => {
+    const result = await apiRequest<{ created: number; skipped: number }>(`${base.value}/cost-codes/from-template`, { method: "POST", body: JSON.stringify({ template_id: template.id }) });
+    templateId.value = "";
+    message = `${result.created} cost code${result.created === 1 ? "" : "s"} added from ${template.name}${result.skipped ? `; ${result.skipped} already existed` : ""}.`;
+  }, "");
+  if (message) notice.value = message;
+}
+
+function saveAsTemplate() {
+  const name = templateName.value.trim();
+  const existing = templates.value.find((item) => item.name.toLowerCase() === name.toLowerCase());
+  const body = JSON.stringify({ name, lines: templateLines(props.costCodes) });
+  return run(async () => {
+    await apiRequest(existing ? `/construction/cost-code-templates/${existing.id}` : "/construction/cost-code-templates", { method: existing ? "PUT" : "POST", body });
+    templateName.value = "";
+    templates.value = await apiRequest<CostCodeTemplate[]>("/construction/cost-code-templates");
+  }, existing ? `Template ${name} replaced with this project's cost codes.` : `Template ${name} saved.`);
+}
+
 function saveBudget(code: CostCode) {
   return run(() => apiRequest(`/construction/cost-codes/${code.id}`, { method: "PUT", body: JSON.stringify({ budget: budgets[code.id].trim() }) }), `Budget of ${code.code} saved.`);
 }
@@ -114,6 +145,10 @@ function saveForecast(code: CostCode) {
 
 function removeCostCode(code: CostCode) {
   return run(() => apiRequest(`/construction/cost-codes/${code.id}`, { method: "DELETE" }), `Cost code ${code.code} removed.`);
+}
+
+function importEstimate(option: Importable) {
+  return run(() => apiRequest(`${base.value}/import-estimate`, { method: "POST", body: JSON.stringify({ estimate_id: option.estimate_id }) }), `Imported v${option.version} of "${option.title}" as contract items and cost-code budgets.`);
 }
 
 async function showSources(row: CostRow) {
@@ -228,6 +263,15 @@ watch(() => [props.contract, props.costCodes], () => {
           <div><label for="new-code-budget">Budget</label><input id="new-code-budget" v-model="newCode.budget" inputmode="decimal" :placeholder="locked ? '0 — fund through a change order' : '0.00'" :disabled="locked" /></div>
           <button class="edit-button" type="submit" :disabled="isSaving">Add cost code</button>
         </form>
+        <form v-if="templates.length" class="finance-inline-form construction-form" @submit.prevent="applyTemplate">
+          <div><label for="apply-template">Company template</label><select id="apply-template" v-model="templateId" required><option value="" disabled>Choose a template</option><option v-for="item in templates" :key="item.id" :value="String(item.id)">{{ item.name }} ({{ item.lines.length }} codes)</option></select></div>
+          <button class="edit-button" type="submit" :disabled="isSaving || !templateId">Add its cost codes</button>
+        </form>
+        <form v-if="costCodes.length" class="finance-inline-form construction-form" @submit.prevent="saveAsTemplate">
+          <div><label for="template-name">Save these codes as template</label><input id="template-name" v-model="templateName" required maxlength="120" placeholder="Template name" /></div>
+          <button class="edit-button" type="submit" :disabled="isSaving">Save template</button>
+        </form>
+        <p class="muted">Template codes are added with a zero budget; codes the project already has are skipped. Saving under an existing name replaces that template.</p>
       </section>
 
       <section v-if="costCodes.length > 1" class="construction-section" aria-labelledby="transfers-heading">
@@ -271,6 +315,10 @@ watch(() => [props.contract, props.costCodes], () => {
             </tbody>
           </table>
         </div>
+        <div v-if="importable.length" class="sales-notice">
+          <p>Won tenders of this client can become the contract:</p>
+          <p v-for="option in importable" :key="option.estimate_id">{{ option.deal_title }} · v{{ option.version }} {{ option.title }} · {{ option.price }} {{ option.currency }} <button class="edit-button" type="button" :disabled="isSaving" @click="importEstimate(option)">Import as contract</button></p>
+        </div>
         <form v-if="!locked" class="finance-inline-form construction-form" @submit.prevent="addItem">
           <div><label for="item-code">Code</label><input id="item-code" v-model="newItem.code" required maxlength="32" /></div>
           <div><label for="item-description">Description</label><input id="item-description" v-model="newItem.description" required maxlength="255" /></div>
@@ -302,7 +350,7 @@ watch(() => [props.contract, props.costCodes], () => {
                 <th scope="row"><button class="construction-link" type="button" :aria-expanded="sources?.row.cost_code_id === row.cost_code_id" @click="showSources(row)">{{ row.code }} {{ row.name }}</button></th>
                 <td>{{ row.budget }}<span v-if="row.budget_changes !== '0.00'" class="muted"> ({{ row.budget_changes }} CO)</span></td>
                 <td>{{ row.committed }}<span v-if="row.committed_remaining !== '0.00'" class="muted"> · {{ row.committed_remaining }} open</span></td>
-                <td :title="`Labor ${row.actual_labor} · expenses ${row.actual_expenses} · subcontract ${row.actual_subcontract}`">{{ row.actual }}</td>
+                <td :title="`Labor ${row.actual_labor} · expenses ${row.actual_expenses} · subcontract ${row.actual_subcontract} · equipment ${row.actual_equipment}`">{{ row.actual }}</td>
                 <td>{{ row.forecast_to_complete }}<span v-if="row.forecast_is_default" class="muted"> (default)</span></td>
                 <td>{{ row.forecast_at_completion }}</td>
                 <td :class="{ 'time-over-text': row.over_budget }">{{ row.variance }}</td>

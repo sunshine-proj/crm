@@ -26,6 +26,7 @@ use App\Service\JurisdictionGate;
 use App\Service\InvoicePdfService;
 use App\Service\FinancePostingService;
 use App\Service\Construction\ConstructionInvoiceLinks;
+use App\Service\Construction\ConstructionLedger;
 use Doctrine\ORM\EntityManagerInterface;
 use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -56,6 +57,7 @@ final class InvoiceController extends AbstractController
 		private readonly JurisdictionGate $gate,
 		private readonly InvoiceSettlement $settlement,
 		private readonly ConstructionInvoiceLinks $constructionLinks,
+		private readonly ConstructionLedger $constructionLedger,
 	) {
 	}
 
@@ -312,8 +314,9 @@ final class InvoiceController extends AbstractController
 					$lines[] = ['role' => 'tax_payable', 'debit_minor' => 0, 'credit_minor' => $invoice->getTaxMinor(), 'memo' => 'Output tax'];
 				}
 				$this->postingService->post('invoice_issue', (int) $invoice->getId(), $invoice->getInvoiceDate(), $invoice->getCurrency(), $label, $lines);
+				$this->constructionLedger->postInvoiceIssue($invoice);
 			});
-		} catch (\DomainException $exception) {
+		} catch (\DomainException|\App\Service\Construction\ConstructionRefused $exception) {
 			return $this->json(['error' => $exception->getMessage()], JsonResponse::HTTP_CONFLICT);
 		}
 

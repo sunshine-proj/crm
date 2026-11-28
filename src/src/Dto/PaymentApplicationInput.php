@@ -12,6 +12,8 @@ final class PaymentApplicationInput
         /** @var list<array<string, mixed>> */
         #[Assert\Count(max: 500)]
         public readonly array $lines = [],
+        /** Value of materials delivered to site, not yet built in (current, not cumulative). */
+        public readonly ?string $materials_on_site = null,
     ) {
     }
 

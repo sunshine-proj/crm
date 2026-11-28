@@ -93,6 +93,26 @@ class OrganizationSettings
     #[ORM\JoinColumn(nullable: true, onDelete: 'SET NULL')]
     private ?LedgerAccount $taxPayableAccount = null;
 
+    /** Construction: client retention withheld on certificates (asset). */
+    #[ORM\ManyToOne(targetEntity: LedgerAccount::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'SET NULL')]
+    private ?LedgerAccount $retentionReceivableAccount = null;
+
+    /** Construction: retention withheld from subcontractors (liability). */
+    #[ORM\ManyToOne(targetEntity: LedgerAccount::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'SET NULL')]
+    private ?LedgerAccount $retentionPayableAccount = null;
+
+    /** Construction: advance payments received from clients, until recovered (liability). */
+    #[ORM\ManyToOne(targetEntity: LedgerAccount::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'SET NULL')]
+    private ?LedgerAccount $advanceReceivedAccount = null;
+
+    /** Construction: revenue earned but not certified, net of certified ahead of earned (contract asset). */
+    #[ORM\ManyToOne(targetEntity: LedgerAccount::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'SET NULL')]
+    private ?LedgerAccount $contractWipAccount = null;
+
     /** The issuing organisation as it must appear on invoices. */
     #[ORM\Column(length: 255, nullable: true)]
     private ?string $legalName = null;
@@ -158,6 +178,10 @@ class OrganizationSettings
             'inventory_adjustment' => $this->inventoryAdjustmentAccount,
             'purchase_price_variance' => $this->purchasePriceVarianceAccount,
             'tax_payable' => $this->taxPayableAccount,
+            'retention_receivable' => $this->retentionReceivableAccount,
+            'retention_payable' => $this->retentionPayableAccount,
+            'advance_received' => $this->advanceReceivedAccount,
+            'contract_wip' => $this->contractWipAccount,
         ];
     }
 
@@ -176,6 +200,10 @@ class OrganizationSettings
         $this->inventoryAdjustmentAccount = $mappings['inventory_adjustment'] ?? null;
         $this->purchasePriceVarianceAccount = $mappings['purchase_price_variance'] ?? null;
         $this->taxPayableAccount = $mappings['tax_payable'] ?? null;
+        $this->retentionReceivableAccount = $mappings['retention_receivable'] ?? null;
+        $this->retentionPayableAccount = $mappings['retention_payable'] ?? null;
+        $this->advanceReceivedAccount = $mappings['advance_received'] ?? null;
+        $this->contractWipAccount = $mappings['contract_wip'] ?? null;
 
         return $this;
     }

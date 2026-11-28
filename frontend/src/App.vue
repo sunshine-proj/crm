@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { isFinanceToken, isQuantitySurveyorToken } from "./lib/session";
+import { isEstimatorToken, isFinanceToken, isQuantitySurveyorToken } from "./lib/session";
 import DashboardPage from "./components/DashboardPage.vue";
 import NewsPage from "./components/NewsPage.vue";
 import ClientsPage from "./components/ClientsPage.vue";
@@ -10,6 +10,8 @@ import TasksPage from "./components/TasksPage.vue";
 import TimesheetPage from "./components/TimesheetPage.vue";
 import TimeReportPage from "./components/TimeReportPage.vue";
 import ConstructionPortfolioPage from "./components/ConstructionPortfolioPage.vue";
+import EstimatingPage from "./components/EstimatingPage.vue";
+import EquipmentPage from "./components/EquipmentPage.vue";
 import InvoicesPage from "./components/InvoicesPage.vue";
 import SalesPage from "./components/SalesPage.vue";
 import FinancePage from "./components/FinancePage.vue";
@@ -55,10 +57,11 @@ function openSection(section: string) {
 }
 const organizationSettingsReady = ref(false);
 const organizationSettingsError = ref("");
-const allSections = ["Dashboard", "News", "Clients", "Deals", "Projects", "Project Management", "Construction", "Tasks", "Timesheet", "Time Report", "Sales", "Inventory", "Operations", "Invoices", "Finance", "Bank", "Documents", "Organization", "Settings"];
+const allSections = ["Dashboard", "News", "Clients", "Deals", "Projects", "Project Management", "Construction", "Estimating", "Equipment", "Tasks", "Timesheet", "Time Report", "Sales", "Inventory", "Operations", "Invoices", "Finance", "Bank", "Documents", "Organization", "Settings"];
 const isFinance = computed(() => isFinanceToken(token.value));
 const isSurveyor = computed(() => isQuantitySurveyorToken(token.value));
-const sections = computed(() => allSections.filter((section) => ((section !== "Finance" && section !== "Bank") || isFinance.value) && (section !== "Construction" || isSurveyor.value) && sectionVisible(section, moduleStates.value)));
+const isEstimator = computed(() => isEstimatorToken(token.value));
+const sections = computed(() => allSections.filter((section) => ((section !== "Finance" && section !== "Bank") || isFinance.value) && (section !== "Construction" || isSurveyor.value) && (section !== "Estimating" || isEstimator.value) && sectionVisible(section, moduleStates.value)));
 /** Label of the module a blocked section or detail link needs, or null when the page may be shown. */
 const unavailableModule = computed(() => {
   const route = detailRoute.value;
@@ -78,6 +81,8 @@ const pageComponents = {
   Timesheet: TimesheetPage,
   "Time Report": TimeReportPage,
   Construction: ConstructionPortfolioPage,
+  Estimating: EstimatingPage,
+  Equipment: EquipmentPage,
   Sales: SalesPage,
   Invoices: InvoicesPage,
   Finance: FinancePage,
@@ -211,6 +216,10 @@ function signOut() {
                       ? "&#9776;"
                     : section === "Construction"
                       ? "&#9650;"
+                    : section === "Estimating"
+                      ? "&#8721;"
+                    : section === "Equipment"
+                      ? "&#9881;"
                     : section === "Tasks"
                       ? "&#10003;"
                     : section === "Timesheet"

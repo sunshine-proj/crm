@@ -11,7 +11,9 @@ use App\Repository\ContractItemRepository;
 use App\Repository\CostCodeRepository;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use Doctrine\DBAL\LockMode;
+use App\Service\Drawings\DrawingService;
 use Doctrine\ORM\EntityManagerInterface;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 
@@ -30,6 +32,8 @@ final class ChangeOrderService
         private readonly BudgetAdjustments $adjustments,
         private readonly EntityManagerInterface $entityManager,
         #[Autowire(service: 'monolog.logger.audit')] private readonly LoggerInterface $auditLogger,
+        private readonly ConstructionMoney $money,
+        private readonly DrawingService $files,
     ) {
     }
 
@@ -38,7 +42,12 @@ final class ChangeOrderService
     {
         $this->contracts->contractFor($project);
         $fields = $this->fields($project, $input);
+        $priced = $this->pricedLines($input) ?? [];
+        if ($priced !== []) {
+            $fields[3] = array_sum(array_column($priced, 'amount_minor'));
+        }
         $changeOrder = ConstructionRefused::guard(fn (): ChangeOrder => new ChangeOrder($project, $this->changeOrders->nextNumber($project), $author, ...$fields));
+        ConstructionRefused::guard(static fn (): ChangeOrder => $changeOrder->priceWith($priced));
         $this->entityManager->persist($changeOrder);
         try {
             $this->entityManager->flush();
@@ -53,7 +62,12 @@ final class ChangeOrderService
     public function update(ChangeOrder $changeOrder, array $input): ChangeOrder
     {
         $fields = $this->fields($changeOrder->getProject(), $input);
-        ConstructionRefused::guard(static fn (): ChangeOrder => $changeOrder->describe(...$fields));
+        // Without priced_lines the existing lines stay, and they keep setting the price change.
+        $priced = $this->pricedLines($input) ?? $changeOrder->getPricedLines();
+        if ($priced !== []) {
+            $fields[3] = array_sum(array_column($priced, 'amount_minor'));
+        }
+        ConstructionRefused::guard(static fn (): ChangeOrder => $changeOrder->describe(...$fields)->priceWith($priced));
         $this->entityManager->flush();
 
         return $changeOrder;
@@ -97,6 +111,68 @@ final class ChangeOrderService
         $this->auditLogger->info('Change order decided.', ['change_order_id' => $changeOrder->getId(), 'project_id' => $project->getId(), 'decision' => $decision, 'actor' => $actor->getUserIdentifier()]);
 
         return $changeOrder;
+    }
+
+    /** Stores the client's signed copy of an approved change order (type check and virus scan as for site files). */
+    public function attachSignedCopy(ChangeOrder $changeOrder, ?UploadedFile $upload, User $actor): ChangeOrder
+    {
+        if ($changeOrder->getStatus() !== 'approved') {
+            throw new ConstructionRefused('Attach the client\'s signed copy to an approved change order.');
+        }
+        $file = $this->files->store($changeOrder->getProject(), 'signoff', $upload, $actor);
+        ConstructionRefused::guard(static fn (): ChangeOrder => $changeOrder->attachSignedCopy($file));
+        $this->entityManager->flush();
+        $this->auditLogger->info('Change order signed copy attached.', ['change_order_id' => $changeOrder->getId(), 'site_file_id' => $file->getId(), 'sha256' => $file->getSha256(), 'actor' => $actor->getUserIdentifier()]);
+
+        return $changeOrder;
+    }
+
+    public function signedCopyPath(ChangeOrder $changeOrder): string
+    {
+        $file = $changeOrder->getSignedCopy() ?? throw ConstructionRefused::notFound('No signed copy is attached.');
+
+        return $this->files->path($file);
+    }
+
+    /**
+     * Priced lines (description, unit, quantity, rate) like bill items: each amount is quantity × rate rounded half
+     * up, and a non-empty list sets the price change to its sum. A negative rate prices an omission. Without the
+     * priced_lines key (null) the caller keeps the current lines; an empty list removes them and keeps the entered
+     * price change.
+     *
+     * @param array<string, mixed> $input
+     * @return list<array{description: string, unit: string, quantity_milli: int, rate_minor: int, amount_minor: int}>|null
+     */
+    private function pricedLines(array $input): ?array
+    {
+        if (!array_key_exists('priced_lines', $input) || $input['priced_lines'] === null) {
+            return null;
+        }
+        $raw = $input['priced_lines'];
+        if (!is_array($raw) || count($raw) > 100) {
+            throw ConstructionRefused::invalid('Give at most 100 priced lines.');
+        }
+        $lines = [];
+        foreach (array_values($raw) as $index => $line) {
+            $position = $index + 1;
+            $description = is_array($line) && is_string($line['description'] ?? null) ? trim($line['description']) : '';
+            $unit = is_array($line) && is_string($line['unit'] ?? null) ? trim($line['unit']) : '';
+            if ($description === '' || mb_strlen($description) > 255 || $unit === '' || mb_strlen($unit) > 16) {
+                throw ConstructionRefused::invalid(sprintf('Priced line %d needs a description (up to 255 characters) and a unit (up to 16).', $position));
+            }
+            $quantity = is_string($line['quantity'] ?? null) ? $this->money->parseQuantity($line['quantity']) : null;
+            if ($quantity === null || $quantity < 1) {
+                throw ConstructionRefused::invalid(sprintf('Priced line %d: quantity must be a positive number with at most three decimals.', $position));
+            }
+            $rate = $this->contracts->amount($line['rate'] ?? null, sprintf('Rate of priced line %d', $position), true);
+            $amount = $this->contracts->extend($quantity, abs($rate)) * ($rate < 0 ? -1 : 1);
+            $lines[] = ['description' => $description, 'unit' => $unit, 'quantity_milli' => $quantity, 'rate_minor' => $rate, 'amount_minor' => $amount];
+        }
+        if (abs(array_sum(array_column($lines, 'amount_minor'))) > ConstructionMoney::MAX_ABS_MINOR) {
+            throw ConstructionRefused::invalid('The priced lines add up to more than the amount limit.');
+        }
+
+        return $lines;
     }
 
     private function requireBudgetsStayPositive(ChangeOrder $changeOrder): void
