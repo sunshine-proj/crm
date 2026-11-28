@@ -19,15 +19,23 @@ abstract class ApiTestCase extends WebTestCase
 
     protected function setUp(): void
     {
-        // A file database survives the kernel reboot that happens between browser sessions.
+        // A file database survives the kernel reboot that happens between browser sessions. TEST_DATABASE_URL points the
+        // suite at a DISPOSABLE PostgreSQL database instead (its mapped tables are dropped and recreated per test), to
+        // check foreign keys, locking and types that SQLite does not enforce.
         $this->databaseFile = sys_get_temp_dir().'/crm-authz-'.getmypid().'.sqlite';
         @unlink($this->databaseFile);
-        putenv('DATABASE_URL=sqlite:///'.$this->databaseFile);
-        $_ENV['DATABASE_URL'] = $_SERVER['DATABASE_URL'] = 'sqlite:///'.$this->databaseFile;
+        $url = getenv('TEST_DATABASE_URL') ?: 'sqlite:///'.$this->databaseFile;
+        putenv('DATABASE_URL='.$url);
+        $_ENV['DATABASE_URL'] = $_SERVER['DATABASE_URL'] = $url;
 
         $this->client = static::createClient();
         $entityManager = static::getContainer()->get(EntityManagerInterface::class);
-        (new SchemaTool($entityManager))->createSchema($entityManager->getMetadataFactory()->getAllMetadata());
+        $schema = new SchemaTool($entityManager);
+        $metadata = $entityManager->getMetadataFactory()->getAllMetadata();
+        if (getenv('TEST_DATABASE_URL')) {
+            $schema->dropSchema($metadata);
+        }
+        $schema->createSchema($metadata);
         foreach (['user' => [], 'finance' => ['ROLE_FINANCE'], 'inventory' => ['ROLE_INVENTORY'], 'buyer' => ['ROLE_FINANCE', 'ROLE_INVENTORY'], 'manager' => [], 'admin' => ['ROLE_ADMIN']] as $name => $roles) {
             $user = (new User())->setEmail($name.'@example.test')->setPasswordHash('x')->setRoles($roles);
             $entityManager->persist($user);

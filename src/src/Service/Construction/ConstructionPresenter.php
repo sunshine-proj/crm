@@ -2,15 +2,21 @@
 
 namespace App\Service\Construction;
 
+use App\Entity\BudgetTransfer;
 use App\Entity\ChangeOrder;
 use App\Entity\ConstructionContract;
 use App\Entity\ContractItem;
 use App\Entity\CostCode;
+use App\Entity\CostForecastEntry;
+use App\Entity\CrewTimesheet;
+use App\Entity\PunchItem;
+use App\Entity\Rfi;
 use App\Entity\PaymentApplication;
 use App\Entity\RetentionRelease;
 use App\Entity\SiteDiaryEntry;
 use App\Entity\SubcontractAgreement;
 use App\Entity\SubcontractClaim;
+use App\Entity\SubcontractorDocument;
 
 /** API representation of construction records: snake_case keys, decimal-string amounts, ISO 8601 timestamps. */
 final class ConstructionPresenter
@@ -42,6 +48,10 @@ final class ConstructionPresenter
             'practical_completion_date' => $contract->getPracticalCompletionDate()?->format('Y-m-d'),
             'defects_liability_end_date' => $contract->getDefectsLiabilityEndDate()?->format('Y-m-d'),
             'billing_started' => $contract->isBillingStarted(),
+            'advance_amount' => $this->money->format($contract->getAdvanceMinor()),
+            'advance_recovery_percent' => $this->money->formatPercent($contract->getAdvanceRecoveryBp()),
+            'advance_invoice_id' => $contract->getAdvanceInvoice()?->getId(),
+            'advance_invoice_number' => $contract->getAdvanceInvoice()?->getInvoiceNumber(),
             'original_value' => $this->money->format($original),
             'approved_variations' => $this->money->format($variations),
             'contract_value' => $this->money->format($original + $variations),
@@ -131,6 +141,8 @@ final class ConstructionPresenter
             'previous_retention' => $this->money->format($application->getPreviousRetentionMinor()),
             'certified_to_date' => $certified ? $this->money->format((int) $application->getCertifiedMinor()) : null,
             'retention_to_date' => $certified ? $this->money->format((int) $application->getRetentionMinor()) : null,
+            'previous_advance_recovered' => $this->money->format($application->getPreviousAdvanceRecoveredMinor()),
+            'advance_recovered_to_date' => $application->getAdvanceRecoveredMinor() !== null ? $this->money->format($application->getAdvanceRecoveredMinor()) : null,
             'net_due' => $netDue !== null ? $this->money->format($netDue) : null,
             'certificate_reference' => $application->getCertificateReference(),
             'certifier_name' => $application->getCertifierName(),
@@ -177,8 +189,119 @@ final class ConstructionPresenter
         ];
     }
 
-    /** @param list<SubcontractClaim>|null $claims */
-    public function agreement(SubcontractAgreement $agreement, int $approvedToDate, ?array $claims = null): array
+    public function rfi(Rfi $rfi, bool $canWrite, \DateTimeImmutable $today): array
+    {
+        return [
+            'id' => $rfi->getId(),
+            'project_id' => $rfi->getProject()->getId(),
+            'reference' => $rfi->getReference(),
+            'subject' => $rfi->getSubject(),
+            'question' => $rfi->getQuestion(),
+            'addressed_to' => $rfi->getAddressedTo(),
+            'due_date' => $rfi->getDueDate()->format('Y-m-d'),
+            'overdue' => $rfi->isOverdueOn($today),
+            'status' => $rfi->getStatus(),
+            'answer' => $rfi->getAnswer(),
+            'answered_by' => $rfi->getAnsweredBy(),
+            'answered_on' => $rfi->getAnsweredOn()?->format('Y-m-d'),
+            'raised_by' => $rfi->getRaisedBy()->getUserIdentifier(),
+            'closed_by' => $rfi->getClosedBy()?->getUserIdentifier(),
+            'closed_at' => $rfi->getClosedAt()?->format(\DateTimeInterface::ATOM),
+            'created_at' => $rfi->getCreatedAt()->format(\DateTimeInterface::ATOM),
+            'can_edit' => $canWrite,
+        ];
+    }
+
+    public function punchItem(PunchItem $item, bool $canWrite, \DateTimeImmutable $today): array
+    {
+        return [
+            'id' => $item->getId(),
+            'project_id' => $item->getProject()->getId(),
+            'reference' => $item->getReference(),
+            'title' => $item->getTitle(),
+            'description' => $item->getDescription(),
+            'location' => $item->getLocation(),
+            'supplier_id' => $item->getResponsible()?->getId(),
+            'responsible' => $item->getResponsible()?->getName() ?? 'Own team',
+            'due_date' => $item->getDueDate()?->format('Y-m-d'),
+            'overdue' => $item->isOverdueOn($today),
+            'status' => $item->getStatus(),
+            'defects_period' => $item->isDefectsPeriod(),
+            'evidence' => $item->getEvidence(),
+            'raised_by' => $item->getRaisedBy()->getUserIdentifier(),
+            'closed_by' => $item->getClosedBy()?->getUserIdentifier(),
+            'closed_at' => $item->getClosedAt()?->format(\DateTimeInterface::ATOM),
+            'created_at' => $item->getCreatedAt()->format(\DateTimeInterface::ATOM),
+            'can_edit' => $canWrite,
+        ];
+    }
+
+    public function crewSheet(CrewTimesheet $sheet): array
+    {
+        return [
+            'id' => $sheet->getId(),
+            'project_id' => $sheet->getProject()->getId(),
+            'work_date' => $sheet->getWorkDate()->format('Y-m-d'),
+            'description' => $sheet->getDescription(),
+            'rows' => $sheet->getRows(),
+            'total_minutes' => $sheet->getTotalMinutes(),
+            'recorded_by' => $sheet->getRecordedBy()->getUserIdentifier(),
+            'created_at' => $sheet->getCreatedAt()->format(\DateTimeInterface::ATOM),
+        ];
+    }
+
+    public function forecastEntry(CostForecastEntry $entry): array
+    {
+        $format = fn (?int $minor): ?string => $minor !== null ? $this->money->format($minor) : null;
+
+        return [
+            'id' => $entry->getId(),
+            'previous' => $format($entry->getPreviousMinor()),
+            'forecast_to_complete' => $format($entry->getToCompleteMinor()),
+            'recorded_by' => $entry->getRecordedBy()->getUserIdentifier(),
+            'recorded_at' => $entry->getRecordedAt()->format(\DateTimeInterface::ATOM),
+        ];
+    }
+
+    public function transfer(BudgetTransfer $transfer): array
+    {
+        return [
+            'id' => $transfer->getId(),
+            'project_id' => $transfer->getProject()->getId(),
+            'from_cost_code_id' => $transfer->getFromCostCode()->getId(),
+            'from_cost_code' => $transfer->getFromCostCode()->getCode(),
+            'to_cost_code_id' => $transfer->getToCostCode()->getId(),
+            'to_cost_code' => $transfer->getToCostCode()->getCode(),
+            'amount' => $this->money->format($transfer->getAmountMinor()),
+            'reason' => $transfer->getReason(),
+            'status' => $transfer->getStatus(),
+            'requested_by' => $transfer->getRequestedBy()->getUserIdentifier(),
+            'decided_by' => $transfer->getDecidedBy()?->getUserIdentifier(),
+            'decided_at' => $transfer->getDecidedAt()?->format(\DateTimeInterface::ATOM),
+            'decision_comment' => $transfer->getDecisionComment(),
+            'created_at' => $transfer->getCreatedAt()->format(\DateTimeInterface::ATOM),
+        ];
+    }
+
+    public function document(SubcontractorDocument $document, \DateTimeImmutable $today): array
+    {
+        return [
+            'id' => $document->getId(),
+            'supplier_id' => $document->getSupplier()->getId(),
+            'kind' => $document->getKind(),
+            'reference' => $document->getReference(),
+            'valid_until' => $document->getValidUntil()->format('Y-m-d'),
+            'valid' => $document->isValidOn($today),
+            'recorded_by' => $document->getRecordedBy()->getUserIdentifier(),
+            'created_at' => $document->getCreatedAt()->format(\DateTimeInterface::ATOM),
+        ];
+    }
+
+    /**
+     * @param list<SubcontractClaim>|null $claims
+     * @param list<array{kind: string, document: SubcontractorDocument|null, valid: bool}>|null $compliance
+     */
+    public function agreement(SubcontractAgreement $agreement, int $approvedToDate, ?array $claims = null, ?array $compliance = null): array
     {
         $serialized = [
             'id' => $agreement->getId(),
@@ -197,11 +320,21 @@ final class ConstructionPresenter
             'approved_to_date' => $this->money->format($approvedToDate),
             'remaining' => $this->money->format($agreement->isActive() ? $agreement->getValueMinor() - $approvedToDate : 0),
             'status' => $agreement->getStatus(),
+            'required_documents' => $agreement->getRequiredDocuments(),
             'created_by' => $agreement->getCreatedBy()->getUserIdentifier(),
             'created_at' => $agreement->getCreatedAt()->format(\DateTimeInterface::ATOM),
         ];
         if ($claims !== null) {
             $serialized['claims'] = array_map($this->claim(...), $claims);
+        }
+        if ($compliance !== null) {
+            $serialized['compliance'] = array_map(static fn (array $row): array => [
+                'kind' => $row['kind'],
+                'reference' => $row['document']?->getReference(),
+                'valid_until' => $row['document']?->getValidUntil()->format('Y-m-d'),
+                'valid' => $row['valid'],
+            ], $compliance);
+            $serialized['compliant'] = array_filter($compliance, static fn (array $row): bool => !$row['valid']) === [];
         }
 
         return $serialized;
@@ -238,6 +371,10 @@ final class ConstructionPresenter
             'decided_by' => $claim->getDecidedBy()?->getUserIdentifier(),
             'decided_at' => $claim->getDecidedAt()?->format(\DateTimeInterface::ATOM),
             'comment' => $claim->getComment(),
+            'compliance_override' => $claim->getComplianceOverride(),
+            'compliance_override_by' => $claim->getComplianceOverrideBy()?->getUserIdentifier(),
+            'payable_bill_id' => $claim->getPayableBill()?->getId(),
+            'can_bill' => $claim->awaitsPayable(),
             'created_at' => $claim->getCreatedAt()->format(\DateTimeInterface::ATOM),
         ];
     }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { apiRequest, errorText } from "../lib/api";
-import { amountTone, parseAmount, type Allocations, type Contract, type CostCode, type CostReport } from "../lib/construction";
+import { amountTone, parseAmount, transferStatusLabels, type Allocations, type BudgetTransfer, type Contract, type CostCode, type CostReport, type CostSources, type CostRow, type ForecastEntry } from "../lib/construction";
 import { hasModule } from "../lib/modules";
 
 const props = defineProps<{ projectId: number; contract: Contract | null; costCodes: CostCode[] }>();
@@ -12,7 +12,12 @@ const allocations = ref<Allocations | null>(null);
 const errorMessage = ref("");
 const notice = ref("");
 const isSaving = ref(false);
-const terms = reactive({ currency: "EUR", retention_percent: "", tax_code: "", client_reference: "", practical_completion_date: "", defects_liability_end_date: "" });
+const terms = reactive({ currency: "EUR", retention_percent: "", tax_code: "", client_reference: "", practical_completion_date: "", defects_liability_end_date: "", advance_amount: "", advance_recovery_percent: "" });
+const transfers = ref<BudgetTransfer[]>([]);
+const transfer = reactive({ from: "", to: "", amount: "", reason: "" });
+const transferComments = reactive<Record<number, string>>({});
+const history = ref<{ code: CostCode; entries: ForecastEntry[] } | null>(null);
+const sources = ref<{ row: CostRow; data: CostSources } | null>(null);
 const newItem = reactive({ code: "", description: "", amount: "", cost_code_id: "" });
 const newCode = reactive({ code: "", name: "", budget: "" });
 const forecasts = reactive<Record<number, string>>({});
@@ -30,6 +35,8 @@ function syncTerms() {
     client_reference: contract?.client_reference ?? "",
     practical_completion_date: contract?.practical_completion_date ?? "",
     defects_liability_end_date: contract?.defects_liability_end_date ?? "",
+    advance_amount: contract && contract.advance_amount !== "0.00" ? contract.advance_amount : "",
+    advance_recovery_percent: contract && contract.advance_recovery_percent !== "0.00" ? contract.advance_recovery_percent : "",
   });
   for (const code of props.costCodes) {
     forecasts[code.id] = code.forecast_to_complete ?? "";
@@ -40,12 +47,14 @@ function syncTerms() {
 async function loadReport() {
   if (!props.contract) return;
   try {
-    const [loadedReport, loadedAllocations] = await Promise.all([
+    const [loadedReport, loadedAllocations, loadedTransfers] = await Promise.all([
       apiRequest<CostReport>(`${base.value}/cost-report`),
       apiRequest<Allocations>(`${base.value}/allocations`),
+      apiRequest<BudgetTransfer[]>(`${base.value}/budget-transfers`),
     ]);
     report.value = loadedReport;
     allocations.value = loadedAllocations;
+    transfers.value = loadedTransfers;
   } catch (error) {
     errorMessage.value = errorText(error, "Unable to load the cost report.");
   }
@@ -67,7 +76,7 @@ async function run(action: () => Promise<unknown>, done: string) {
 }
 
 function saveTerms() {
-  const body = { ...terms, retention_percent: terms.retention_percent.trim() || null, tax_code: terms.tax_code.trim() || null, client_reference: terms.client_reference.trim() || null, practical_completion_date: terms.practical_completion_date || null, defects_liability_end_date: terms.defects_liability_end_date || null };
+  const body = { ...terms, advance_amount: terms.advance_amount.trim() || "0", advance_recovery_percent: terms.advance_recovery_percent.trim() || "0", retention_percent: terms.retention_percent.trim() || null, tax_code: terms.tax_code.trim() || null, client_reference: terms.client_reference.trim() || null, practical_completion_date: terms.practical_completion_date || null, defects_liability_end_date: terms.defects_liability_end_date || null };
   return run(() => apiRequest(`${base.value}/contract`, { method: "PUT", body: JSON.stringify(body) }), "Contract saved.");
 }
 
@@ -107,6 +116,43 @@ function removeCostCode(code: CostCode) {
   return run(() => apiRequest(`/construction/cost-codes/${code.id}`, { method: "DELETE" }), `Cost code ${code.code} removed.`);
 }
 
+async function showSources(row: CostRow) {
+  if (sources.value && sources.value.row.cost_code_id === row.cost_code_id) {
+    sources.value = null;
+    return;
+  }
+  try {
+    const query = row.cost_code_id === null ? "" : `?cost_code_id=${row.cost_code_id}`;
+    sources.value = { row, data: await apiRequest<CostSources>(`${base.value}/cost-report/sources${query}`) };
+  } catch (error) {
+    errorMessage.value = errorText(error, "Unable to load the cost sources.");
+  }
+}
+
+async function showHistory(code: CostCode) {
+  if (history.value?.code.id === code.id) {
+    history.value = null;
+    return;
+  }
+  try {
+    history.value = { code, entries: await apiRequest<ForecastEntry[]>(`/construction/cost-codes/${code.id}/forecast-history`) };
+  } catch (error) {
+    errorMessage.value = errorText(error, "Unable to load the forecast history.");
+  }
+}
+
+function requestTransfer() {
+  const body = { from_cost_code_id: Number(transfer.from), to_cost_code_id: Number(transfer.to), amount: transfer.amount.trim(), reason: transfer.reason };
+  return run(async () => {
+    await apiRequest(`${base.value}/budget-transfers`, { method: "POST", body: JSON.stringify(body) });
+    Object.assign(transfer, { from: "", to: "", amount: "", reason: "" });
+  }, "Budget transfer requested; another quantity surveyor decides it.");
+}
+
+function decideTransfer(item: BudgetTransfer, decision: "approved" | "rejected") {
+  return run(() => apiRequest(`/construction/budget-transfers/${item.id}/decision`, { method: "POST", body: JSON.stringify({ decision, comment: transferComments[item.id]?.trim() || null }) }), `Transfer ${decision}.`);
+}
+
 function allocate(kind: "tasks" | "expenses", id: number, value: string) {
   return run(() => apiRequest(`/construction/${kind}/${id}/cost-code`, { method: "PUT", body: JSON.stringify({ cost_code_id: value ? Number(value) : null }) }), "Allocation saved.");
 }
@@ -136,6 +182,8 @@ watch(() => [props.contract, props.costCodes], () => {
         <div><label for="contract-reference">Client reference</label><input id="contract-reference" v-model="terms.client_reference" maxlength="120" /></div>
         <div><label for="contract-completion">Practical completion</label><input id="contract-completion" v-model="terms.practical_completion_date" type="date" /></div>
         <div><label for="contract-defects">Defects period ends</label><input id="contract-defects" v-model="terms.defects_liability_end_date" type="date" /></div>
+        <div><label for="contract-advance">Advance payment</label><input id="contract-advance" v-model="terms.advance_amount" inputmode="decimal" placeholder="None" :disabled="!!contract?.advance_invoice_id" /></div>
+        <div><label for="contract-recovery">Advance recovery (% of certified)</label><input id="contract-recovery" v-model="terms.advance_recovery_percent" inputmode="decimal" :disabled="!!contract?.advance_invoice_id" /></div>
         <button class="edit-button" type="submit" :disabled="isSaving">{{ contract ? "Save terms" : "Create contract" }}</button>
       </form>
       <p class="muted">A reverse-charge tax code puts no tax on certificate invoices; it must exist under Settings → Jurisdiction. Retention and the baseline lock once the first payment application is submitted.</p>
@@ -157,12 +205,22 @@ watch(() => [props.contract, props.costCodes], () => {
                 </td>
                 <td>
                   <span class="construction-cell-form"><label class="sr-only" :for="`forecast-${code.id}`">Forecast to complete for {{ code.code }}</label><input :id="`forecast-${code.id}`" v-model="forecasts[code.id]" inputmode="decimal" placeholder="Rest of budget" /><button class="edit-button" type="button" :disabled="isSaving" @click="saveForecast(code)">Save</button></span>
-                  <span v-if="code.forecast_updated_by" class="muted"> {{ code.forecast_updated_by }}</span>
+                  <button class="edit-button" type="button" :aria-expanded="history?.code.id === code.id" @click="showHistory(code)">History</button>
                 </td>
                 <td><button v-if="!locked" class="edit-button danger-button" type="button" :disabled="isSaving" @click="removeCostCode(code)">Remove</button></td>
               </tr>
             </tbody>
           </table>
+        </div>
+        <div v-if="history" class="construction-record" aria-live="polite">
+          <div>
+            <p class="card-kicker">Forecast history · {{ history.code.code }} {{ history.code.name }}</p>
+            <p v-if="history.entries.length === 0" class="muted">No forecast entered yet; the rest of the budget is used.</p>
+            <ul v-else class="detail-list">
+              <li v-for="entry in history.entries" :key="entry.id">{{ entry.recorded_at.slice(0, 16).replace("T", " ") }} · {{ entry.recorded_by }}: {{ entry.previous ?? "default" }} → <strong>{{ entry.forecast_to_complete ?? "default" }}</strong></li>
+            </ul>
+          </div>
+          <button class="edit-button" type="button" @click="history = null">Close</button>
         </div>
         <form class="finance-inline-form construction-form" @submit.prevent="addCostCode">
           <div><label for="new-code">Code</label><input id="new-code" v-model="newCode.code" required maxlength="32" /></div>
@@ -170,6 +228,30 @@ watch(() => [props.contract, props.costCodes], () => {
           <div><label for="new-code-budget">Budget</label><input id="new-code-budget" v-model="newCode.budget" inputmode="decimal" :placeholder="locked ? '0 — fund through a change order' : '0.00'" :disabled="locked" /></div>
           <button class="edit-button" type="submit" :disabled="isSaving">Add cost code</button>
         </form>
+      </section>
+
+      <section v-if="costCodes.length > 1" class="construction-section" aria-labelledby="transfers-heading">
+        <h3 id="transfers-heading">Budget transfers</h3>
+        <p class="muted">Moves budget between cost codes without changing the contract value. Another quantity surveyor approves it.</p>
+        <form class="finance-inline-form construction-form" @submit.prevent="requestTransfer">
+          <div><label for="transfer-from">From</label><select id="transfer-from" v-model="transfer.from" required><option value="" disabled>Cost code</option><option v-for="code in costCodes" :key="code.id" :value="String(code.id)">{{ code.code }} {{ code.name }}</option></select></div>
+          <div><label for="transfer-to">To</label><select id="transfer-to" v-model="transfer.to" required><option value="" disabled>Cost code</option><option v-for="code in costCodes" :key="code.id" :value="String(code.id)" :disabled="String(code.id) === transfer.from">{{ code.code }} {{ code.name }}</option></select></div>
+          <div><label for="transfer-amount">Amount</label><input id="transfer-amount" v-model="transfer.amount" required inputmode="decimal" /></div>
+          <div><label for="transfer-reason">Reason</label><input id="transfer-reason" v-model="transfer.reason" required maxlength="255" /></div>
+          <button class="edit-button" type="submit" :disabled="isSaving">Request transfer</button>
+        </form>
+        <article v-for="item in transfers" :key="item.id" class="construction-record">
+          <div>
+            <p class="card-kicker">{{ item.requested_by }} · {{ item.created_at.slice(0, 10) }}</p>
+            <h4>{{ item.amount }} from {{ item.from_cost_code }} to {{ item.to_cost_code }} <span class="status-pill">{{ transferStatusLabels[item.status] }}</span></h4>
+            <p class="muted">{{ item.reason }}<template v-if="item.decided_by"> · {{ item.decided_by }}<template v-if="item.decision_comment">: {{ item.decision_comment }}</template></template></p>
+            <div v-if="item.status === 'submitted'" class="construction-decision"><label :for="`transfer-note-${item.id}`">Decision note (required to reject)</label><input :id="`transfer-note-${item.id}`" v-model="transferComments[item.id]" maxlength="500" /></div>
+          </div>
+          <div v-if="item.status === 'submitted'" class="construction-actions">
+            <button class="edit-button" type="button" :disabled="isSaving" @click="decideTransfer(item, 'approved')">Approve</button>
+            <button class="edit-button danger-button" type="button" :disabled="isSaving" @click="decideTransfer(item, 'rejected')">Reject</button>
+          </div>
+        </article>
       </section>
 
       <section class="construction-section" aria-labelledby="items-heading">
@@ -217,7 +299,7 @@ watch(() => [props.contract, props.costCodes], () => {
             <thead><tr><th scope="col">Cost code</th><th scope="col">Budget</th><th scope="col">Committed</th><th scope="col">Actual</th><th scope="col">To complete</th><th scope="col">At completion</th><th scope="col">Variance</th></tr></thead>
             <tbody>
               <tr v-for="row in report.rows" :key="row.cost_code_id ?? 'none'">
-                <th scope="row">{{ row.code }} {{ row.name }}</th>
+                <th scope="row"><button class="construction-link" type="button" :aria-expanded="sources?.row.cost_code_id === row.cost_code_id" @click="showSources(row)">{{ row.code }} {{ row.name }}</button></th>
                 <td>{{ row.budget }}<span v-if="row.budget_changes !== '0.00'" class="muted"> ({{ row.budget_changes }} CO)</span></td>
                 <td>{{ row.committed }}<span v-if="row.committed_remaining !== '0.00'" class="muted"> · {{ row.committed_remaining }} open</span></td>
                 <td :title="`Labor ${row.actual_labor} · expenses ${row.actual_expenses} · subcontract ${row.actual_subcontract}`">{{ row.actual }}</td>
@@ -228,6 +310,23 @@ watch(() => [props.contract, props.costCodes], () => {
               <tr class="finance-table-total"><th scope="row">Total</th><td>{{ report.totals.budget }}</td><td>{{ report.totals.committed }}</td><td>{{ report.totals.actual }}</td><td>{{ report.totals.forecast_to_complete }}</td><td>{{ report.totals.forecast_at_completion }}</td><td :class="{ 'time-over-text': report.totals.over_budget }">{{ report.totals.variance }}</td></tr>
             </tbody>
           </table>
+        </div>
+        <div v-if="sources" class="construction-record" aria-live="polite">
+          <div>
+            <p class="card-kicker">Sources · {{ sources.row.code }} {{ sources.row.name }} · {{ sources.data.currency }}</p>
+            <h4>Approved time by task</h4>
+            <p v-if="sources.data.time_by_task.length === 0" class="muted">None.</p>
+            <ul v-else class="detail-list"><li v-for="item in sources.data.time_by_task" :key="item.task_id ?? 'none'">{{ item.task_title }} · {{ (item.minutes / 60).toFixed(1) }} h · {{ item.cost ?? "no cost rate" }}</li></ul>
+            <h4>Approved expenses</h4>
+            <p v-if="sources.data.expenses.length === 0" class="muted">None.</p>
+            <ul v-else class="detail-list"><li v-for="item in sources.data.expenses" :key="item.id">{{ item.expense_date }} · {{ item.description }} · {{ item.submitter_email }} · {{ item.amount }}</li></ul>
+            <template v-if="sources.row.cost_code_id !== null">
+              <h4>Subcontracts</h4>
+              <p v-if="sources.data.subcontracts.length === 0" class="muted">None.</p>
+              <ul v-else class="detail-list"><li v-for="item in sources.data.subcontracts" :key="item.id">{{ item.reference }} {{ item.title }} · {{ item.supplier_name }} · value {{ item.value }}, approved {{ item.approved_to_date }} <span class="status-pill">{{ item.status }}</span></li></ul>
+            </template>
+          </div>
+          <button class="edit-button" type="button" @click="sources = null">Close</button>
         </div>
         <p v-if="report.excluded.time_entries_other_currency + report.excluded.time_entries_without_cost_rate + report.excluded.expenses_other_currency > 0" class="muted">
           Left out: {{ report.excluded.time_entries_without_cost_rate }} approved time entries without a cost rate, {{ report.excluded.time_entries_other_currency }} in another currency, {{ report.excluded.expenses_other_currency }} expenses in another currency.

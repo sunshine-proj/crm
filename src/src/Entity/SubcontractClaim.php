@@ -81,6 +81,18 @@ class SubcontractClaim
     #[ORM\Column(length: 500, nullable: true)]
     private ?string $comment = null;
 
+    /** Why an administrator let the claim through with missing or expired compliance documents. */
+    #[ORM\Column(length: 500, nullable: true)]
+    private ?string $complianceOverride = null;
+
+    #[ORM\ManyToOne(targetEntity: User::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    private ?User $complianceOverrideBy = null;
+
+    #[ORM\OneToOne(targetEntity: PayableBill::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    private ?PayableBill $payableBill = null;
+
     #[ORM\Column]
     private \DateTimeImmutable $createdAt;
 
@@ -124,6 +136,32 @@ class SubcontractClaim
     public function getDecidedAt(): ?\DateTimeImmutable { return $this->decidedAt; }
     public function getComment(): ?string { return $this->comment; }
     public function getCreatedAt(): \DateTimeImmutable { return $this->createdAt; }
+    public function getComplianceOverride(): ?string { return $this->complianceOverride; }
+    public function getComplianceOverrideBy(): ?User { return $this->complianceOverrideBy; }
+    public function getPayableBill(): ?PayableBill { return $this->payableBill; }
+    public function awaitsPayable(): bool { return $this->status === 'approved' && $this->payableBill === null && ($this->netPayableMinor ?? 0) > 0; }
+
+    public function overrideCompliance(string $reason, User $administrator): static
+    {
+        $reason = trim($reason);
+        if ($reason === '' || mb_strlen($reason) > 500) {
+            throw new \InvalidArgumentException('Give the reason for the compliance override (up to 500 characters).');
+        }
+        $this->complianceOverride = $reason;
+        $this->complianceOverrideBy = $administrator;
+
+        return $this;
+    }
+
+    public function billAs(PayableBill $bill): static
+    {
+        if (!$this->awaitsPayable()) {
+            throw new \DomainException('Only an approved claim with an amount payable and no bill yet can be billed.');
+        }
+        $this->payableBill = $bill;
+
+        return $this;
+    }
 
     public function verify(int $verifiedMinor, User $verifier, ?string $comment): static
     {

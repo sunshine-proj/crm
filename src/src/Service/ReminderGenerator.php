@@ -16,6 +16,10 @@ use App\Repository\ApprovalStepRepository;
 use App\Repository\NotificationRepository;
 use App\Repository\ProjectRepository;
 use App\Repository\ReminderPreferenceRepository;
+use App\Repository\PunchItemRepository;
+use App\Repository\RfiRepository;
+use App\Repository\SubcontractAgreementRepository;
+use App\Repository\SubcontractorDocumentRepository;
 use App\Repository\TaskRepository;
 use App\Repository\UserRepository;
 use App\Service\Module\ModuleGate;
@@ -57,6 +61,10 @@ final class ReminderGenerator
         private readonly AcknowledgementRecipientRepository $acknowledgementRecipientRepository,
         private readonly DocumentRepository $documentRepository,
         private readonly ModuleGate $modules,
+        private readonly SubcontractAgreementRepository $subcontracts,
+        private readonly SubcontractorDocumentRepository $subcontractorDocuments,
+        private readonly RfiRepository $rfis,
+        private readonly PunchItemRepository $punchItems,
     ) {
     }
 
@@ -89,6 +97,22 @@ final class ReminderGenerator
                 continue;
             }
             $this->remind($counts, $manager, 'project', (int) $project->getId(), $project->getId(), sprintf('Project "%s"', $project->getTitle()), $due->setTime(0, 0), $today, 'lead_project', null);
+        }
+        if ($this->modules->isEnabled('construction')) {
+            // Open RFIs remind whoever raised them and escalate to the project manager; punch items with a fix-by date likewise.
+            foreach ($this->rfis->findOpen() as $rfi) {
+                if ($this->modules->isAvailableTo('construction', $rfi->getRaisedBy())) {
+                    $this->remind($counts, $rfi->getRaisedBy(), 'rfi', (int) $rfi->getId(), $rfi->getProject()->getId(), sprintf('Answer to %s "%s" from %s', $rfi->getReference(), $rfi->getSubject(), $rfi->getAddressedTo()), $rfi->getDueDate()->setTime(0, 0), $today, 'lead_task', $rfi->getProject()->getManager(), 'rfi:'.$rfi->getId());
+                }
+            }
+            foreach ($this->punchItems->findBy(['status' => ['open', 'ready_for_inspection']]) as $item) {
+                if ($item->getDueDate() !== null && $this->modules->isAvailableTo('construction', $item->getRaisedBy())) {
+                    $this->remind($counts, $item->getRaisedBy(), 'punch_item', (int) $item->getId(), $item->getProject()->getId(), sprintf('Fix of %s "%s" (%s)', $item->getReference(), $item->getTitle(), $item->getResponsible()?->getName() ?? 'own team'), $item->getDueDate()->setTime(0, 0), $today, 'lead_task', $item->getProject()->getManager(), 'punch_item:'.$item->getId());
+                }
+            }
+        }
+        if ($this->modules->isEnabled('subcontracting')) {
+            $this->remindCompliance($counts, $today);
         }
         if (!$this->modules->isEnabled('document_management')) {
             $this->entityManager->flush();
@@ -183,6 +207,38 @@ final class ReminderGenerator
         }
 
         return $this->preferences[$id];
+    }
+
+    /**
+     * Required compliance documents of active subcontracts that expire within the module's warning window (or have
+     * expired): the quantity surveyor who created the subcontract is told once per document and state.
+     *
+     * @param array<string, int> $counts
+     */
+    private function remindCompliance(array &$counts, \DateTimeImmutable $today): void
+    {
+        $window = (int) $this->modules->setting('subcontracting', 'compliance_warning_days');
+        foreach ($this->subcontracts->findBy(['status' => 'active']) as $agreement) {
+            $owner = $agreement->getCreatedBy();
+            if (!$this->modules->isAvailableTo('subcontracting', $owner) || !($this->preference($owner)?->isEnabled() ?? true)) {
+                continue;
+            }
+            $latest = $this->subcontractorDocuments->latestByKind($agreement->getSupplier());
+            foreach ($agreement->getRequiredDocuments() as $kind) {
+                $document = $latest[$kind] ?? null;
+                if ($document === null) {
+                    continue;
+                }
+                $days = (int) $today->diff($document->getValidUntil()->setTime(0, 0))->format('%r%a');
+                $label = sprintf('%s of %s (%s, %s)', str_replace('_', ' ', ucfirst($kind)), $agreement->getSupplier()->getName(), $document->getReference(), $agreement->getReference());
+                $until = $document->getValidUntil()->format('Y-m-d');
+                if ($days < 0) {
+                    $this->notify($counts, $owner, Notification::OVERDUE, 'subcontract', (int) $agreement->getId(), $agreement->getProject()->getId(), sprintf('%s expired on %s; claims are blocked until it is renewed.', $label, $until), sprintf('compliance:%d:%d:expired', $agreement->getId(), $document->getId()));
+                } elseif ($days <= $window) {
+                    $this->notify($counts, $owner, Notification::DUE_SOON, 'subcontract', (int) $agreement->getId(), $agreement->getProject()->getId(), sprintf('%s expires on %s.', $label, $until), sprintf('compliance:%d:%d:soon', $agreement->getId(), $document->getId()));
+                }
+            }
+        }
     }
 
     /** @return list<User> */

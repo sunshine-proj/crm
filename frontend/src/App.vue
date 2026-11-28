@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { isFinanceToken } from "./lib/session";
+import { isFinanceToken, isQuantitySurveyorToken } from "./lib/session";
 import DashboardPage from "./components/DashboardPage.vue";
 import NewsPage from "./components/NewsPage.vue";
 import ClientsPage from "./components/ClientsPage.vue";
@@ -9,6 +9,7 @@ import ProjectManagementPage from "./components/ProjectManagementPage.vue";
 import TasksPage from "./components/TasksPage.vue";
 import TimesheetPage from "./components/TimesheetPage.vue";
 import TimeReportPage from "./components/TimeReportPage.vue";
+import ConstructionPortfolioPage from "./components/ConstructionPortfolioPage.vue";
 import InvoicesPage from "./components/InvoicesPage.vue";
 import SalesPage from "./components/SalesPage.vue";
 import FinancePage from "./components/FinancePage.vue";
@@ -54,9 +55,10 @@ function openSection(section: string) {
 }
 const organizationSettingsReady = ref(false);
 const organizationSettingsError = ref("");
-const allSections = ["Dashboard", "News", "Clients", "Deals", "Projects", "Project Management", "Tasks", "Timesheet", "Time Report", "Sales", "Inventory", "Operations", "Invoices", "Finance", "Bank", "Documents", "Organization", "Settings"];
+const allSections = ["Dashboard", "News", "Clients", "Deals", "Projects", "Project Management", "Construction", "Tasks", "Timesheet", "Time Report", "Sales", "Inventory", "Operations", "Invoices", "Finance", "Bank", "Documents", "Organization", "Settings"];
 const isFinance = computed(() => isFinanceToken(token.value));
-const sections = computed(() => allSections.filter((section) => ((section !== "Finance" && section !== "Bank") || isFinance.value) && sectionVisible(section, moduleStates.value)));
+const isSurveyor = computed(() => isQuantitySurveyorToken(token.value));
+const sections = computed(() => allSections.filter((section) => ((section !== "Finance" && section !== "Bank") || isFinance.value) && (section !== "Construction" || isSurveyor.value) && sectionVisible(section, moduleStates.value)));
 /** Label of the module a blocked section or detail link needs, or null when the page may be shown. */
 const unavailableModule = computed(() => {
   const route = detailRoute.value;
@@ -75,6 +77,7 @@ const pageComponents = {
   Tasks: TasksPage,
   Timesheet: TimesheetPage,
   "Time Report": TimeReportPage,
+  Construction: ConstructionPortfolioPage,
   Sales: SalesPage,
   Invoices: InvoicesPage,
   Finance: FinancePage,
@@ -206,6 +209,8 @@ function signOut() {
                     ? "&#9633;"
                     : section === "Project Management"
                       ? "&#9776;"
+                    : section === "Construction"
+                      ? "&#9650;"
                     : section === "Tasks"
                       ? "&#10003;"
                     : section === "Timesheet"

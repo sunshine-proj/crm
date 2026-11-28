@@ -10,6 +10,7 @@ use App\Service\Construction\ConstructionPresenter;
 use App\Service\Construction\ContractService;
 use App\Service\Construction\SiteDiaryService;
 use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Attribute\MapRequestPayload;
 use Symfony\Component\Routing\Attribute\Route;
@@ -32,7 +33,7 @@ final class SiteDiaryController extends ConstructionApiController
     }
 
     #[Route('/projects/{id<\d+>}/site-diary', name: 'list', methods: ['GET'])]
-    public function list(int $id, Request $request): JsonResponse
+    public function list(int $id, Request $request): Response
     {
         return $this->respond(function (User $user) use ($id, $request): array {
             $project = $this->project($id);
@@ -48,19 +49,19 @@ final class SiteDiaryController extends ConstructionApiController
     }
 
     #[Route('/projects/{id<\d+>}/site-diary', name: 'create', methods: ['POST'])]
-    public function create(int $id, #[MapRequestPayload] SiteDiaryInput $input): JsonResponse
+    public function create(int $id, #[MapRequestPayload] SiteDiaryInput $input): Response
     {
         return $this->respond(fn (User $user): array => $this->presenter->diaryEntry($this->diary->create($this->project($id), $input->toArray(), $user, new \DateTimeImmutable('today')), true), JsonResponse::HTTP_CREATED);
     }
 
     #[Route('/site-diary/{id<\d+>}', name: 'update', methods: ['PUT'])]
-    public function update(int $id, #[MapRequestPayload] SiteDiaryInput $input): JsonResponse
+    public function update(int $id, #[MapRequestPayload] SiteDiaryInput $input): Response
     {
         return $this->respond(fn (User $user): array => $this->presenter->diaryEntry($this->diary->update($this->entry($id), $input->toArray(), $user), true));
     }
 
     #[Route('/site-diary/{id<\d+>}/sign-off', name: 'sign_off', methods: ['POST'])]
-    public function signOff(int $id): JsonResponse
+    public function signOff(int $id): Response
     {
         return $this->respond(fn (User $user): array => $this->presenter->diaryEntry($this->diary->signOff($this->entry($id), $user), true));
     }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
-import { apiRequest, errorText } from "../lib/api";
+import { apiRequest, downloadFile, errorText } from "../lib/api";
 import { changeOrderStatusLabels, originLabels, parseAmount, sumAmounts, type ChangeOrder, type Contract, type CostCode } from "../lib/construction";
 
 const props = defineProps<{ projectId: number; contract: Contract; costCodes: CostCode[] }>();
@@ -83,6 +83,15 @@ function decide(order: ChangeOrder, decision: "approved" | "rejected") {
   return run(() => apiRequest(`/construction/change-orders/${order.id}/decision`, { method: "POST", body: JSON.stringify({ decision, comment: comments[order.id]?.trim() || null }) }), `${order.reference} ${decision}.`);
 }
 
+async function downloadPdf(order: ChangeOrder) {
+  errorMessage.value = "";
+  try {
+    await downloadFile(`/construction/change-orders/${order.id}/pdf`, `${order.reference.toLowerCase()}.pdf`, "Unable to download the PDF.");
+  } catch (error) {
+    errorMessage.value = errorText(error, "Unable to download the PDF.");
+  }
+}
+
 onMounted(load);
 </script>
 
@@ -140,6 +149,7 @@ onMounted(load);
           </div>
         </div>
         <div class="construction-actions">
+          <button class="edit-button" type="button" @click="downloadPdf(order)">PDF</button>
           <template v-if="order.status === 'draft'">
             <button class="edit-button" type="button" :disabled="isSaving" @click="edit(order)">Edit</button>
             <button class="edit-button" type="button" :disabled="isSaving" @click="act(order, 'submit')">Submit</button>

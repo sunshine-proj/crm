@@ -37,6 +37,7 @@ export const sectionModules: Record<string, ModuleKey[]> = {
   Deals: ["sales_pipeline"],
   Projects: ["projects"],
   "Project Management": ["projects"],
+  Construction: ["construction"],
   Tasks: ["projects"],
   Timesheet: ["time_tracking"],
   "Time Report": ["time_tracking"],

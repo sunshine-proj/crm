@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
-import { apiRequest, errorText } from "../lib/api";
+import { apiRequest, downloadFile, errorText } from "../lib/api";
 import { amountForPercent, applicationStatusLabels, claimLines, parseAmount, percentOfItem, type Contract, type PaymentApplication, type Retention } from "../lib/construction";
 
 const props = defineProps<{ projectId: number; contract: Contract }>();
@@ -19,6 +19,7 @@ const certified = reactive<Record<number, string>>({});
 const certificate = reactive({ certificate_reference: "", certifier_name: "", certified_on: today });
 const invoiceDates = reactive({ invoice_date: today, due_date: "" });
 const release = reactive({ amount: "", reason: "", invoice_date: today, due_date: "" });
+const advanceDates = reactive({ invoice_date: today, due_date: "" });
 
 const open = computed(() => applications.value.find((application) => application.status === "draft" || application.status === "submitted" || application.can_invoice) ?? null);
 const history = computed(() => applications.value.filter((application) => application !== open.value).reverse());
@@ -99,6 +100,19 @@ function invoice(application: PaymentApplication) {
   return run(() => apiRequest(`/construction/payment-applications/${application.id}/invoice`, { method: "POST", body: JSON.stringify({ invoice_date: invoiceDates.invoice_date, due_date: invoiceDates.due_date || null }) }), `Draft invoice created for ${application.reference}. Issue it from Invoices.`);
 }
 
+function invoiceAdvance() {
+  return run(() => apiRequest(`${base.value}/advance/invoice`, { method: "POST", body: JSON.stringify({ invoice_date: advanceDates.invoice_date, due_date: advanceDates.due_date || null }) }), "Draft invoice created for the advance. Issue it from Invoices.");
+}
+
+async function downloadPdf(application: PaymentApplication) {
+  errorMessage.value = "";
+  try {
+    await downloadFile(`/construction/payment-applications/${application.id}/pdf`, `${application.reference.toLowerCase()}.pdf`, "Unable to download the PDF.");
+  } catch (error) {
+    errorMessage.value = errorText(error, "Unable to download the PDF.");
+  }
+}
+
 function releaseRetention() {
   return run(async () => {
     await apiRequest(`${base.value}/retention/releases`, { method: "POST", body: JSON.stringify({ ...release, due_date: release.due_date || null }) });
@@ -114,6 +128,17 @@ onMounted(load);
     <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
     <p v-if="notice" class="sales-notice" role="status">{{ notice }}</p>
 
+    <section v-if="contract.advance_amount !== '0.00'" class="construction-section" aria-labelledby="advance-heading">
+      <h3 id="advance-heading">Advance payment</h3>
+      <p>{{ contract.advance_amount }} {{ contract.currency }}, recovered at {{ contract.advance_recovery_percent }}% of the certified value until repaid.</p>
+      <p v-if="contract.advance_invoice_id" class="muted">Invoiced as {{ contract.advance_invoice_number ?? `#${contract.advance_invoice_id}` }}; certificates now recover it.</p>
+      <form v-else class="finance-inline-form construction-form" @submit.prevent="invoiceAdvance">
+        <div><label for="adv-date">Invoice date</label><input id="adv-date" v-model="advanceDates.invoice_date" type="date" required /></div>
+        <div><label for="adv-due">Due date</label><input id="adv-due" v-model="advanceDates.due_date" type="date" /></div>
+        <button class="edit-button" type="submit" :disabled="isSaving">Invoice the advance</button>
+      </form>
+    </section>
+
     <section class="construction-section" aria-labelledby="current-application">
       <h3 id="current-application">Current payment application</h3>
       <template v-if="!open">
@@ -126,7 +151,10 @@ onMounted(load);
       </template>
 
       <template v-else>
-        <p class="card-kicker">{{ open.reference }} · period to {{ open.period_end }} · <span class="status-pill">{{ applicationStatusLabels[open.status] }}</span></p>
+        <div class="construction-actions">
+          <p class="card-kicker">{{ open.reference }} · period to {{ open.period_end }} · <span class="status-pill">{{ applicationStatusLabels[open.status] }}</span></p>
+          <button class="edit-button" type="button" @click="downloadPdf(open)">PDF</button>
+        </div>
         <div class="finance-table-wrap">
           <table class="finance-table">
             <thead><tr><th scope="col">Item</th><th scope="col">Amount</th><th scope="col">Certified before</th><th scope="col">Claimed to date</th><th v-if="open.status !== 'draft'" scope="col">Certified to date</th></tr></thead>
@@ -176,6 +204,7 @@ onMounted(load);
           <div class="metric-list construction-metrics">
             <div><span>Certified to date</span><strong>{{ open.certified_to_date }}</strong></div>
             <div><span>Retention to date</span><strong>{{ open.retention_to_date }}</strong></div>
+            <div v-if="open.advance_recovered_to_date && open.advance_recovered_to_date !== '0.00'"><span>Advance recovered to date</span><strong>{{ open.advance_recovered_to_date }}</strong></div>
             <div><span>Due on this certificate</span><strong>{{ open.net_due }} {{ open.currency }}</strong></div>
           </div>
           <form class="finance-inline-form construction-form" @submit.prevent="invoice(open)">
@@ -192,7 +221,7 @@ onMounted(load);
       <p v-if="history.length === 0" class="muted">No certificates yet.</p>
       <div v-else class="finance-table-wrap">
         <table class="finance-table">
-          <thead><tr><th scope="col">Application</th><th scope="col">Period</th><th scope="col">Certificate</th><th scope="col">Certified to date</th><th scope="col">Retention</th><th scope="col">Net due</th><th scope="col">Invoice</th></tr></thead>
+          <thead><tr><th scope="col">Application</th><th scope="col">Period</th><th scope="col">Certificate</th><th scope="col">Certified to date</th><th scope="col">Retention</th><th scope="col">Advance recovered</th><th scope="col">Net due</th><th scope="col">Invoice</th><th scope="col"><span class="sr-only">PDF</span></th></tr></thead>
           <tbody>
             <tr v-for="application in history" :key="application.id">
               <th scope="row">{{ application.reference }}</th>
@@ -200,8 +229,10 @@ onMounted(load);
               <td>{{ application.certificate_reference }} <span class="muted">{{ application.certified_on }}</span></td>
               <td>{{ application.certified_to_date }}</td>
               <td>{{ application.retention_to_date }}</td>
+              <td>{{ application.advance_recovered_to_date ?? "—" }}</td>
               <td :class="{ 'time-over-text': (parseAmount(application.net_due ?? '0', true) ?? 0) < 0 }">{{ application.net_due }}</td>
               <td>{{ application.invoice_number ?? (application.status === "invoiced" ? `#${application.invoice_id}` : "—") }}</td>
+              <td><button class="edit-button" type="button" @click="downloadPdf(application)">PDF</button></td>
             </tr>
           </tbody>
         </table>

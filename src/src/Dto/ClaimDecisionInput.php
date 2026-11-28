@@ -11,6 +11,8 @@ final class ClaimDecisionInput
         public readonly ?string $amount = null,
         #[Assert\Length(max: 500)]
         public readonly ?string $comment = null,
+        #[Assert\Length(max: 500)]
+        public readonly ?string $override_reason = null,
     ) {
     }
 

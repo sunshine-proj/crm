@@ -31,6 +31,7 @@ final class SubcontractService
         private readonly ContractService $contracts,
         private readonly ConstructionMoney $money,
         private readonly SiteAccess $siteAccess,
+        private readonly SubcontractCompliance $compliance,
         private readonly ModuleGate $modules,
         private readonly EntityManagerInterface $entityManager,
         #[Autowire(service: 'monolog.logger.audit')] private readonly LoggerInterface $auditLogger,
@@ -65,6 +66,7 @@ final class SubcontractService
             $retentionBp,
             $actor,
         ));
+        ConstructionRefused::guard(fn (): SubcontractAgreement => $agreement->requireDocuments($this->documentKinds($input['required_documents'] ?? ['insurance'])));
         $this->entityManager->persist($agreement);
         try {
             $this->entityManager->flush();
@@ -86,6 +88,9 @@ final class SubcontractService
         if (isset($input['value'])) {
             $value = $this->contracts->amount($input['value'], 'Subcontract value');
             ConstructionRefused::guard(fn (): SubcontractAgreement => $agreement->revalue($value, $this->approvedToDate($agreement)));
+        }
+        if (array_key_exists('required_documents', $input)) {
+            ConstructionRefused::guard(fn (): SubcontractAgreement => $agreement->requireDocuments($this->documentKinds($input['required_documents'])));
         }
         if (($input['status'] ?? null) === 'closed') {
             if ($this->claims->findOpen($agreement) !== null) {
@@ -149,8 +154,22 @@ final class SubcontractService
         return $claim;
     }
 
-    public function approve(SubcontractClaim $claim, mixed $amount, ?string $comment, User $actor): SubcontractClaim
+    /**
+     * Approves a verified claim. Missing or expired compliance documents block approval unless an administrator
+     * gives an override reason, which is kept on the claim and also lets it be billed.
+     */
+    public function approve(SubcontractClaim $claim, mixed $amount, ?string $comment, User $actor, ?string $override = null, bool $mayOverride = false, ?\DateTimeImmutable $today = null): SubcontractClaim
     {
+        $gaps = $this->compliance->gaps($claim->getAgreement(), $today ?? new \DateTimeImmutable('today'));
+        if ($gaps !== []) {
+            if ($override === null || trim($override) === '') {
+                throw new ConstructionRefused(sprintf('Compliance documents missing or expired: %s. Record them, or have an administrator approve with an override reason.', implode(', ', $gaps)));
+            }
+            if (!$mayOverride) {
+                throw ConstructionRefused::forbidden('Only an administrator can override missing compliance documents.');
+            }
+            ConstructionRefused::guard(static fn (): SubcontractClaim => $claim->overrideCompliance($override, $actor));
+        }
         $approved = $amount === null ? (int) $claim->getVerifiedMinor() : $this->contracts->amount($amount, 'Approved to date');
         $retention = $this->money->share($approved, $claim->getAgreement()->getRetentionBp());
         ConstructionRefused::guard(static fn (): SubcontractClaim => $claim->approve($approved, $retention, $actor, $comment));
@@ -173,6 +192,16 @@ final class SubcontractService
         $this->entityManager->flush();
 
         return $claim;
+    }
+
+    /** @return list<string> */
+    private function documentKinds(mixed $kinds): array
+    {
+        if (!is_array($kinds) || array_filter($kinds, static fn (mixed $kind): bool => !is_string($kind)) !== []) {
+            throw ConstructionRefused::invalid('Required documents must be a list of document kinds.');
+        }
+
+        return array_values($kinds);
     }
 
     public function approvedToDate(SubcontractAgreement $agreement): int

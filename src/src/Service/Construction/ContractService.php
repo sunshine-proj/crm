@@ -4,11 +4,13 @@ namespace App\Service\Construction;
 
 use App\Entity\ConstructionContract;
 use App\Entity\ContractItem;
+use App\Entity\CostForecastEntry;
 use App\Entity\CostCode;
 use App\Entity\Expense;
 use App\Entity\Project;
 use App\Entity\Task;
 use App\Entity\User;
+use App\Repository\BudgetTransferRepository;
 use App\Repository\ChangeOrderRepository;
 use App\Repository\ConstructionContractRepository;
 use App\Repository\ContractItemRepository;
@@ -39,6 +41,7 @@ final class ContractService
         private readonly PaymentApplicationRepository $applications,
         private readonly SubcontractAgreementRepository $subcontracts,
         private readonly TaskRepository $tasks,
+        private readonly BudgetTransferRepository $transfers,
         private readonly ExpenseRepository $expenses,
         private readonly ConstructionMoney $money,
         private readonly FinanceCatalog $financeCatalog,
@@ -56,7 +59,7 @@ final class ContractService
     /**
      * Creates the contract or updates it. Currency is fixed once items or cost codes exist; retention once billing started.
      *
-     * @param array{currency?: ?string, retention_percent?: ?string, tax_code?: ?string, client_reference?: ?string, practical_completion_date?: ?string, defects_liability_end_date?: ?string} $input
+     * @param array{currency?: ?string, retention_percent?: ?string, tax_code?: ?string, client_reference?: ?string, practical_completion_date?: ?string, defects_liability_end_date?: ?string, advance_amount?: ?string, advance_recovery_percent?: ?string} $input
      */
     public function save(Project $project, array $input, User $actor): ConstructionContract
     {
@@ -76,6 +79,10 @@ final class ContractService
         $reference = $this->optionalText($input['client_reference'] ?? null, 120, 'Client reference');
         $completion = $this->optionalDate($input['practical_completion_date'] ?? null, 'Practical completion date');
         $defectsEnd = $this->optionalDate($input['defects_liability_end_date'] ?? null, 'Defects liability end date');
+        $advance = isset($input['advance_amount']) && $input['advance_amount'] !== '' ? $this->amount($input['advance_amount'], 'Advance payment') : ($contract?->getAdvanceMinor() ?? 0);
+        $recoveryBp = isset($input['advance_recovery_percent']) && $input['advance_recovery_percent'] !== ''
+            ? ($this->money->parsePercent($input['advance_recovery_percent']) ?? throw ConstructionRefused::invalid('Advance recovery must be a percentage from 0 to 100 with at most two decimals.'))
+            : ($contract?->getAdvanceRecoveryBp() ?? 0);
 
         $created = $contract === null;
         try {
@@ -92,6 +99,7 @@ final class ContractService
                 $contract->setRetentionBp($retentionBp);
             }
             $contract->describe($taxCode, $reference, $completion, $defectsEnd);
+            $contract->setAdvance($advance, $recoveryBp);
         } catch (\InvalidArgumentException $exception) {
             throw ConstructionRefused::invalid($exception->getMessage());
         } catch (\DomainException $exception) {
@@ -202,9 +210,9 @@ final class ContractService
         foreach ($this->changeOrders->findForProject($project) as $changeOrder) {
             $usedByChangeOrder = $usedByChangeOrder || in_array($costCode->getId(), array_column($changeOrder->getCostLines(), 'cost_code_id'), true);
         }
-        if ($usedByChangeOrder || $this->tasks->count(['costCode' => $costCode]) > 0 || $this->expenses->count(['costCode' => $costCode]) > 0
+        if ($usedByChangeOrder || $this->transfers->countUsing($costCode) > 0 || $this->tasks->count(['costCode' => $costCode]) > 0 || $this->expenses->count(['costCode' => $costCode]) > 0
             || $this->items->count(['costCode' => $costCode]) > 0 || $this->subcontracts->count(['costCode' => $costCode]) > 0) {
-            throw new ConstructionRefused('The cost code is used by tasks, expenses, contract items, change orders or subcontracts.');
+            throw new ConstructionRefused('The cost code is used by tasks, expenses, contract items, change orders, budget transfers or subcontracts.');
         }
         $this->entityManager->remove($costCode);
         $this->entityManager->flush();
@@ -252,7 +260,11 @@ final class ContractService
     private function applyForecast(CostCode $costCode, ?string $value, User $actor): void
     {
         $forecast = $value === null || $value === '' ? null : $this->amount($value, 'Forecast to complete');
+        $previous = $costCode->getForecastToCompleteMinor();
         $costCode->forecast($forecast, $actor);
+        if ($previous !== $forecast) {
+            $this->entityManager->persist(new CostForecastEntry($costCode, $previous, $forecast, $actor));
+        }
     }
 
     private function requireFreeItemCode(ConstructionContract $contract, string $code, ?ContractItem $self): void

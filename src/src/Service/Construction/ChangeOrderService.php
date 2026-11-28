@@ -27,6 +27,7 @@ final class ChangeOrderService
         private readonly ContractItemRepository $items,
         private readonly CostCodeRepository $costCodes,
         private readonly ContractService $contracts,
+        private readonly BudgetAdjustments $adjustments,
         private readonly EntityManagerInterface $entityManager,
         #[Autowire(service: 'monolog.logger.audit')] private readonly LoggerInterface $auditLogger,
     ) {
@@ -98,26 +99,9 @@ final class ChangeOrderService
         return $changeOrder;
     }
 
-    /**
-     * Budget adjustments of approved change orders per cost code.
-     *
-     * @return array<int, int> cost code id => adjustment in minor units
-     */
-    public function approvedAdjustments(Project $project): array
-    {
-        $adjustments = [];
-        foreach ($this->changeOrders->findForProject($project, 'approved') as $changeOrder) {
-            foreach ($changeOrder->getCostLines() as $line) {
-                $adjustments[$line['cost_code_id']] = ($adjustments[$line['cost_code_id']] ?? 0) + $line['amount_minor'];
-            }
-        }
-
-        return $adjustments;
-    }
-
     private function requireBudgetsStayPositive(ChangeOrder $changeOrder): void
     {
-        $adjustments = $this->approvedAdjustments($changeOrder->getProject());
+        $adjustments = $this->adjustments->forProject($changeOrder->getProject());
         foreach ($changeOrder->getCostLines() as $line) {
             $costCode = $this->costCodes->find($line['cost_code_id']);
             if ($costCode === null) {

@@ -96,6 +96,10 @@ final class ModuleCatalog
         'api_invoices_create' => ['projects'],
         'api_sales_orders_invoice' => ['invoices'],
         'api_construction_allocations_expense' => ['project_operations'],
+        'api_subcontracts_claims_payable' => ['accounting'],
+        'api_construction_site_crew_time_list' => ['time_tracking'],
+        'api_construction_site_crew_time_create' => ['time_tracking'],
+        'api_subcontracts_claims_payable_queue' => ['accounting'],
     ];
 
     /** Roles an administrator may restrict a module to (administrators always see enabled modules). */
@@ -117,6 +121,9 @@ final class ModuleCatalog
         'construction' => [
             'default_retention_percent' => ['label' => 'Retention on new client contracts (%)', 'type' => 'int', 'min' => 0, 'max' => 20, 'default' => 5],
             'margin_warning_percent' => ['label' => 'Warn when the forecast margin falls below this share of the contract value (%)', 'type' => 'int', 'min' => 0, 'max' => 100, 'default' => 5],
+        ],
+        'subcontracting' => [
+            'compliance_warning_days' => ['label' => 'Remind this many days before a required subcontractor document expires', 'type' => 'int', 'min' => 1, 'max' => 180, 'default' => 30],
         ],
     ];
 

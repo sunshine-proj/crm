@@ -62,6 +62,7 @@ final class ProgressBillingService
             $contract->getRetentionBp(),
             $previous?->getCertifiedMinor() ?? 0,
             $previous?->getRetentionMinor() ?? 0,
+            $previous?->getAdvanceRecoveredMinor() ?? 0,
         );
         $this->applyClaim($application, $contract, $previous, $input);
         $this->entityManager->persist($application);
@@ -138,7 +139,8 @@ final class ProgressBillingService
             throw ConstructionRefused::invalid('The certified value to date cannot be negative.');
         }
         $retention = $this->money->share($total, $application->getRetentionBp());
-        ConstructionRefused::guard(static fn (): PaymentApplication => $application->certify($certified, $retention, $reference, $certifier, $certifiedOn, $actor));
+        $recovered = $this->advanceRecovered($this->contracts->contractFor($application->getProject()), $total, $application->getPreviousAdvanceRecoveredMinor());
+        ConstructionRefused::guard(static fn (): PaymentApplication => $application->certify($certified, $retention, $reference, $certifier, $certifiedOn, $actor, $recovered));
         $this->entityManager->flush();
         $this->auditLogger->info('Payment application certified.', ['payment_application_id' => $application->getId(), 'project_id' => $application->getProject()->getId(), 'actor' => $actor->getUserIdentifier(), 'certified_minor' => $total, 'net_due_minor' => $application->getNetDueMinor()]);
 
@@ -152,13 +154,15 @@ final class ProgressBillingService
             throw new ConstructionRefused($application->getStatus() === 'certified' ? 'This certificate adds nothing to invoice.' : 'Only a certified payment application can be invoiced.');
         }
         $contract = $this->contracts->contractFor($application->getProject());
+        $recovered = (int) $application->getAdvanceRecoveredMinor();
         $description = sprintf(
-            '%s to %s: certified to date %s, less retention %s, less previously certified %s',
+            '%s to %s: certified to date %s, less retention %s%s, less previously certified %s',
             $application->getReference(),
             $application->getPeriodEnd()->format('Y-m-d'),
             $this->money->format((int) $application->getCertifiedMinor()),
             $this->money->format((int) $application->getRetentionMinor()),
-            $this->money->format($application->getPreviousCertifiedMinor() - $application->getPreviousRetentionMinor()),
+            $recovered > 0 ? ', less advance recovered '.$this->money->format($recovered) : '',
+            $this->money->format($application->getPreviousCertifiedMinor() - $application->getPreviousRetentionMinor() - $application->getPreviousAdvanceRecoveredMinor()),
         );
         $invoice = $this->draftInvoice($contract, $description, (int) $application->getNetDueMinor(), $input);
         $this->postingService->runAtomically(function () use ($invoice, $application): void {
@@ -174,6 +178,41 @@ final class ProgressBillingService
         $this->auditLogger->info('Payment certificate invoiced.', ['payment_application_id' => $application->getId(), 'invoice_id' => $invoice->getId(), 'actor' => $actor->getUserIdentifier()]);
 
         return $invoice;
+    }
+
+    /** Creates the draft invoice for the contract's advance payment; recovery from certificates starts after it. */
+    public function invoiceAdvance(Project $project, array $input, User $actor): Invoice
+    {
+        $contract = $this->contracts->contractFor($project);
+        if ($contract->getAdvanceMinor() < 1 || $contract->isAdvanceInvoiced()) {
+            throw new ConstructionRefused($contract->isAdvanceInvoiced() ? 'The advance has already been invoiced.' : 'Set an advance payment on the contract first.');
+        }
+        $invoice = $this->draftInvoice($contract, sprintf('Advance payment, recovered at %s%% of certified value', $this->money->formatPercent($contract->getAdvanceRecoveryBp())), $contract->getAdvanceMinor(), $input);
+        $this->postingService->runAtomically(function () use ($invoice, $contract): void {
+            $this->entityManager->refresh($contract, LockMode::PESSIMISTIC_WRITE);
+            if ($contract->isAdvanceInvoiced()) {
+                throw new ConstructionRefused('The advance has just been invoiced.');
+            }
+            $this->persistInvoice($invoice);
+            $contract->markAdvanceInvoiced($invoice);
+            $this->entityManager->flush();
+        });
+        $this->auditLogger->info('Advance payment invoiced.', ['project_id' => $project->getId(), 'invoice_id' => $invoice->getId(), 'amount_minor' => $contract->getAdvanceMinor(), 'actor' => $actor->getUserIdentifier()]);
+
+        return $invoice;
+    }
+
+    /**
+     * Advance recovered to date at a cumulative certified value: the recovery share of it, capped at the advance and
+     * never below what earlier certificates already recovered. Nothing is recovered before the advance is invoiced.
+     */
+    public function advanceRecovered(ConstructionContract $contract, int $certifiedMinor, int $previousMinor): int
+    {
+        if (!$contract->isAdvanceInvoiced()) {
+            return $previousMinor;
+        }
+
+        return max($previousMinor, min($contract->getAdvanceMinor(), $this->money->share(max(0, $certifiedMinor), $contract->getAdvanceRecoveryBp())));
     }
 
     /** @return array{held: int, withheld: int, released: int, releases: list<RetentionRelease>} */

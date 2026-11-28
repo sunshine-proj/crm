@@ -2,18 +2,23 @@
 
 namespace App\Tests\Unit\Entity;
 
+use App\Entity\BudgetTransfer;
 use App\Entity\ChangeOrder;
 use App\Entity\ConstructionContract;
 use App\Entity\ContractItem;
 use App\Entity\CostCode;
 use App\Entity\Expense;
 use App\Entity\Invoice;
+use App\Entity\PayableBill;
 use App\Entity\PaymentApplication;
 use App\Entity\Project;
+use App\Entity\PunchItem;
+use App\Entity\Rfi;
 use App\Entity\RetentionRelease;
 use App\Entity\SiteDiaryEntry;
 use App\Entity\SubcontractAgreement;
 use App\Entity\SubcontractClaim;
+use App\Entity\SubcontractorDocument;
 use App\Entity\Supplier;
 use App\Entity\Task;
 use App\Entity\User;
@@ -192,6 +197,125 @@ final class ConstructionEntitiesTest extends TestCase
         self::assertSame('Practical completion', $release->getReason());
         $this->assertRefused(\InvalidArgumentException::class, fn () => new RetentionRelease($this->project(), 0, 'EUR', 'x', new Invoice(), $this->user()));
         $this->assertRefused(\InvalidArgumentException::class, fn () => new RetentionRelease($this->project(), 1, 'EUR', ' ', new Invoice(), $this->user()));
+    }
+
+    public function test_contract_advance_rules(): void
+    {
+        $contract = new ConstructionContract($this->project(), 'EUR', 500);
+        $this->assertRefused(\InvalidArgumentException::class, static fn () => $contract->setAdvance(1000, 0));
+        $this->assertRefused(\InvalidArgumentException::class, static fn () => $contract->setAdvance(1000, 10_001));
+        $this->assertRefused(\DomainException::class, static fn () => $contract->markAdvanceInvoiced(new Invoice()));
+        $contract->setAdvance(1000, 2000);
+        $contract->setAdvance(0, 2000);
+        self::assertSame([0, 0], [$contract->getAdvanceMinor(), $contract->getAdvanceRecoveryBp()], 'no advance, no recovery');
+        $contract->setAdvance(1000, 2000);
+        $contract->markAdvanceInvoiced(new Invoice());
+        self::assertTrue($contract->isAdvanceInvoiced());
+        $contract->setAdvance(1000, 2000);
+        $this->assertRefused(\DomainException::class, static fn () => $contract->setAdvance(500, 2000));
+        $this->assertRefused(\DomainException::class, static fn () => $contract->markAdvanceInvoiced(new Invoice()));
+        $contract->releaseAdvanceInvoice();
+        $contract->setAdvance(500, 2000);
+    }
+
+    public function test_advance_recovery_enters_net_due_and_never_falls(): void
+    {
+        $application = new PaymentApplication($this->project(), 2, $this->user(), 'EUR', 500, 2000_00, 100_00, 400_00);
+        $application->claim(new \DateTimeImmutable('2026-04-30'), [$this->line(1, 10000_00, 2000_00, 8000_00)]);
+        $application->submit();
+        $this->assertRefused(\InvalidArgumentException::class, fn () => $application->certify([1 => 8000_00], 400_00, 'r', 'c', new \DateTimeImmutable(), $this->user(), 399_00));
+        $application->certify([1 => 8000_00], 400_00, 'IPC-2', 'J. Engineer', new \DateTimeImmutable(), $this->user(), 1000_00);
+        // (8000 - 400 - 1000) - (2000 - 100 - 400) = 5100.
+        self::assertSame([1000_00, 5100_00], [$application->getAdvanceRecoveredMinor(), $application->getNetDueMinor()]);
+    }
+
+    public function test_budget_transfer_rules(): void
+    {
+        $project = $this->project();
+        $from = $this->withId(new CostCode($project, '01', 'A', 1000));
+        $to = $this->withId(new CostCode($project, '02', 'B', 0));
+        $this->assertRefused(\InvalidArgumentException::class, fn () => new BudgetTransfer($from, $from, 1, 'x', $this->user()));
+        $this->assertRefused(\InvalidArgumentException::class, fn () => new BudgetTransfer($from, $this->withId(new CostCode($this->project(), '9', 'C', 0)), 1, 'x', $this->user()));
+        $this->assertRefused(\InvalidArgumentException::class, fn () => new BudgetTransfer($from, $to, 0, 'x', $this->user()));
+        $this->assertRefused(\InvalidArgumentException::class, fn () => new BudgetTransfer($from, $to, 1, ' ', $this->user()));
+        $requester = $this->user();
+        $transfer = new BudgetTransfer($from, $to, 500, ' Move ', $requester);
+        self::assertSame(['Move', 'submitted', $project], [$transfer->getReason(), $transfer->getStatus(), $transfer->getProject()]);
+        $this->assertRefused(\DomainException::class, static fn () => $transfer->decide('approved', $requester, null));
+        $this->assertRefused(\InvalidArgumentException::class, fn () => $transfer->decide('maybe', $this->user(), null));
+        $transfer->decide('approved', $this->user(), ' ok ');
+        self::assertSame(['approved', 'ok'], [$transfer->getStatus(), $transfer->getDecisionComment()]);
+        $this->assertRefused(\DomainException::class, fn () => $transfer->decide('rejected', $this->user(), 'late'));
+    }
+
+    public function test_compliance_documents_and_claim_billing(): void
+    {
+        $supplier = new Supplier('S', 'Sub Ltd', null, null, null);
+        $this->assertRefused(\InvalidArgumentException::class, fn () => new SubcontractorDocument($supplier, 'horoscope', 'x', new \DateTimeImmutable(), $this->user()));
+        $this->assertRefused(\InvalidArgumentException::class, fn () => new SubcontractorDocument($supplier, 'insurance', ' ', new \DateTimeImmutable(), $this->user()));
+        $document = new SubcontractorDocument($supplier, 'insurance', 'POL-1', new \DateTimeImmutable('2026-06-30'), $this->user());
+        self::assertTrue($document->isValidOn(new \DateTimeImmutable('2026-06-30 17:00')));
+        self::assertFalse($document->isValidOn(new \DateTimeImmutable('2026-07-01')));
+
+        $project = $this->project();
+        $agreement = new SubcontractAgreement($project, 1, $supplier, $this->withId(new CostCode($project, '01', 'A', 0)), 'Steel', '', 20000, 'EUR', 500, $this->user());
+        $agreement->requireDocuments(['safety_certificate', 'insurance', 'insurance']);
+        self::assertSame(['insurance', 'safety_certificate'], $agreement->getRequiredDocuments());
+        $this->assertRefused(\InvalidArgumentException::class, static fn () => $agreement->requireDocuments(['permit']));
+
+        $claim = new SubcontractClaim($agreement, 1, new \DateTimeImmutable(), 8000, 0, 0, null, $this->user());
+        $bill = new PayableBill('Sub Ltd', 'INV-1', 'EUR', 7600, new \DateTimeImmutable(), null);
+        $this->assertRefused(\DomainException::class, static fn () => $claim->billAs($bill));
+        $this->assertRefused(\InvalidArgumentException::class, fn () => $claim->overrideCompliance(' ', $this->user()));
+        $claim->overrideCompliance('Renewal pending', $this->user());
+        $claim->verify(8000, $this->user(), null);
+        $claim->approve(8000, 400, $this->user(), null);
+        self::assertTrue($claim->awaitsPayable());
+        $claim->billAs($bill);
+        self::assertSame([$bill, false, 'Renewal pending'], [$claim->getPayableBill(), $claim->awaitsPayable(), $claim->getComplianceOverride()]);
+        $this->assertRefused(\DomainException::class, static fn () => $claim->billAs($bill));
+    }
+
+    public function test_rfi_lifecycle(): void
+    {
+        $rfi = new Rfi($this->project(), 3, ' Beam ', ' Which size? ', ' Engineer ', new \DateTimeImmutable('2026-11-10'), $this->user());
+        self::assertSame(['RFI-003', 'Beam', 'Engineer'], [$rfi->getReference(), $rfi->getSubject(), $rfi->getAddressedTo()]);
+        self::assertTrue($rfi->isOverdueOn(new \DateTimeImmutable('2026-11-11')));
+        self::assertFalse($rfi->isOverdueOn(new \DateTimeImmutable('2026-11-10 18:00')));
+        $this->assertRefused(\InvalidArgumentException::class, fn () => new Rfi($this->project(), 0, 'x', 'y', 'z', new \DateTimeImmutable(), $this->user()));
+        $this->assertRefused(\DomainException::class, fn () => $rfi->close($this->user()));
+        $this->assertRefused(\DomainException::class, static fn () => $rfi->reopen(new \DateTimeImmutable(), 'why'));
+        $this->assertRefused(\InvalidArgumentException::class, static fn () => $rfi->recordAnswer(' ', 'J', new \DateTimeImmutable()));
+        $rfi->recordAnswer('HEB 300', 'J. Engineer', new \DateTimeImmutable('2026-11-09'));
+        self::assertFalse($rfi->isOverdueOn(new \DateTimeImmutable('2026-12-01')), 'answered RFIs are not overdue');
+        $this->assertRefused(\DomainException::class, static fn () => $rfi->ask('x', 'y', 'z', new \DateTimeImmutable()));
+        $this->assertRefused(\InvalidArgumentException::class, static fn () => $rfi->reopen(new \DateTimeImmutable(), ' '));
+        $rfi->reopen(new \DateTimeImmutable('2026-11-20'), 'Detail missing');
+        self::assertSame(['open', null], [$rfi->getStatus(), $rfi->getAnswer()]);
+        self::assertStringContainsString("Previous answer from J. Engineer (2026-11-09):\nHEB 300", $rfi->getQuestion());
+        $rfi->recordAnswer('SK-12', 'J. Engineer', new \DateTimeImmutable('2026-11-18'));
+        $rfi->close($this->user());
+        self::assertSame('closed', $rfi->getStatus());
+    }
+
+    public function test_punch_item_lifecycle(): void
+    {
+        $item = new PunchItem($this->project(), 1, $this->user(), true);
+        $this->assertRefused(\InvalidArgumentException::class, static fn () => $item->describe('Tile', '', ' ', null, null));
+        $item->describe(' Tile ', ' cracked ', ' Bath 2.04 ', new Supplier('T', 'Tiling Co', null, null, null), new \DateTimeImmutable('2026-11-15'));
+        self::assertSame(['D-001', 'Tile', 'cracked', 'Bath 2.04', true], [$item->getReference(), $item->getTitle(), $item->getDescription(), $item->getLocation(), $item->isDefectsPeriod()]);
+        self::assertTrue($item->isOverdueOn(new \DateTimeImmutable('2026-11-16')));
+        $this->assertRefused(\DomainException::class, fn () => $item->close('ok', $this->user()));
+        $this->assertRefused(\DomainException::class, static fn () => $item->reopen('x'));
+        $item->markReady();
+        $this->assertRefused(\DomainException::class, static fn () => $item->markReady());
+        $this->assertRefused(\InvalidArgumentException::class, fn () => $item->close(' ', $this->user()));
+        $item->close('Replaced', $this->user());
+        self::assertFalse($item->isOverdueOn(new \DateTimeImmutable('2027-01-01')));
+        $this->assertRefused(\DomainException::class, static fn () => $item->describe('x', '', 'y', null, null));
+        $item->reopen('Cracked again');
+        self::assertSame(['open', null], [$item->getStatus(), $item->getEvidence()]);
+        self::assertStringEndsWith('Reopened: Cracked again', $item->getDescription());
     }
 
     /** @return array{item_id: int, code: string, description: string, item_amount_minor: int, previous_certified_minor: int, claimed_cumulative_minor: int, certified_cumulative_minor: null} */

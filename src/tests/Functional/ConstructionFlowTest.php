@@ -271,6 +271,8 @@ final class ConstructionFlowTest extends ApiTestCase
         self::assertInvalid($this->callAs('qs', 'GET', '/api/subcontracts'));
         self::assertInvalid($this->callAs('qs', 'POST', '/api/subcontracts', json_encode(['project_id' => $project, 'supplier_id' => 999, 'cost_code_id' => $code, 'title' => 'x', 'value' => '1.00'])));
         $agreement = $this->call('qs', 'POST', '/api/subcontracts', ['project_id' => $project, 'supplier_id' => $supplier, 'cost_code_id' => $code, 'title' => 'Concrete works', 'scope' => 'Slabs', 'value' => '30000.00', 'retention_percent' => '5'], 201);
+        self::assertSame(['insurance'], $agreement['required_documents'], 'insurance is required by default');
+        $this->call('qs', 'POST', "/api/subcontracts/suppliers/$supplier/documents", ['kind' => 'insurance', 'reference' => 'POL-1', 'valid_until' => '2099-12-31'], 201);
         self::assertSame(['SC-001', 'Concrete Co', '30000.00', '0.00'], [$agreement['reference'], $agreement['supplier_name'], $agreement['remaining'], $agreement['approved_to_date']]);
         $id = $agreement['id'];
 
@@ -350,4 +352,275 @@ final class ConstructionFlowTest extends ApiTestCase
         self::assertSame(404, $this->callAs('site', 'POST', '/api/construction/site-diary/999/sign-off'));
         self::assertSame(409, $this->callAs('user', 'DELETE', "/api/projects/$project"), 'diary entries block deleting the project');
     }
+
+    public function test_budget_transfers_and_forecast_history(): void
+    {
+        $this->enable('construction');
+        $project = $this->contractProject();
+        $ground = $this->costCode($project, '01', '1000.00');
+        $frame = $this->costCode($project, '02', '500.00');
+
+        foreach (['300.00', '250.00', '250.00', null] as $value) {
+            $this->call('qs', 'PUT', "/api/construction/cost-codes/$ground/forecast", ['forecast_to_complete' => $value]);
+        }
+        $history = $this->call('qs', 'GET', "/api/construction/cost-codes/$ground/forecast-history");
+        self::assertSame([[ '250.00', null], ['300.00', '250.00'], [null, '300.00']], array_map(static fn (array $row): array => [$row['previous'], $row['forecast_to_complete']], $history), 'newest first; an unchanged value is not recorded');
+        self::assertSame(403, $this->callAs('user', 'GET', "/api/construction/cost-codes/$ground/forecast-history"));
+
+        $base = "/api/construction/projects/$project/budget-transfers";
+        self::assertInvalid($this->callAs('qs', 'POST', $base, json_encode(['from_cost_code_id' => $ground, 'to_cost_code_id' => $ground, 'amount' => '1.00', 'reason' => 'x'])));
+        self::assertSame(409, $this->callAs('qs', 'POST', $base, json_encode(['from_cost_code_id' => $ground, 'to_cost_code_id' => $frame, 'amount' => '1000.01', 'reason' => 'Too much'])));
+        $first = $this->call('qs', 'POST', $base, ['from_cost_code_id' => $ground, 'to_cost_code_id' => $frame, 'amount' => '400.00', 'reason' => 'Piling moved to frame'], 201);
+        self::assertSame(['submitted', '01', '02'], [$first['status'], $first['from_cost_code'], $first['to_cost_code']]);
+        $second = $this->call('qs', 'POST', $base, ['from_cost_code_id' => $ground, 'to_cost_code_id' => $frame, 'amount' => '500.00', 'reason' => 'More'], 201);
+        $third = $this->call('qs', 'POST', $base, ['from_cost_code_id' => $ground, 'to_cost_code_id' => $frame, 'amount' => '300.00', 'reason' => 'Even more'], 201);
+
+        self::assertSame(409, $this->callAs('qs', 'POST', '/api/construction/budget-transfers/'.$first['id'].'/decision', '{"decision":"approved"}'), 'the requester cannot decide');
+        self::assertInvalid($this->callAs('qs2', 'POST', '/api/construction/budget-transfers/'.$first['id'].'/decision', '{"decision":"rejected"}'));
+        $this->call('qs2', 'POST', '/api/construction/budget-transfers/'.$first['id'].'/decision', ['decision' => 'approved']);
+        $this->call('qs2', 'POST', '/api/construction/budget-transfers/'.$second['id'].'/decision', ['decision' => 'approved']);
+        self::assertSame(409, $this->callAs('qs2', 'POST', '/api/construction/budget-transfers/'.$third['id'].'/decision', '{"decision":"approved"}'), '01 has only 100.00 left');
+        $this->call('qs2', 'POST', '/api/construction/budget-transfers/'.$third['id'].'/decision', ['decision' => 'rejected', 'comment' => 'Not needed']);
+        self::assertSame(409, $this->callAs('qs2', 'POST', '/api/construction/budget-transfers/'.$third['id'].'/decision', '{"decision":"approved"}'));
+
+        $rows = $this->call('qs', 'GET', "/api/construction/projects/$project/cost-report")['rows'];
+        self::assertSame([['100.00', '-900.00'], ['1400.00', '900.00']], [[$rows[0]['budget'], $rows[0]['budget_changes']], [$rows[1]['budget'], $rows[1]['budget_changes']]]);
+        self::assertSame('1500.00', $this->call('qs', 'GET', "/api/construction/projects/$project/cost-report")['totals']['budget'], 'transfers do not change the total');
+        self::assertSame(['rejected', 'approved', 'approved'], array_column($this->call('qs', 'GET', $base), 'status'));
+        self::assertSame(409, $this->callAs('qs', 'DELETE', "/api/construction/cost-codes/$frame"), 'used by a transfer');
+
+        // A change order may not take a code below zero once transfers have moved its budget.
+        $co = $this->call('qs', 'POST', "/api/construction/projects/$project/change-orders", ['title' => 'Cut', 'cost_lines' => [['cost_code_id' => $ground, 'amount' => '-150.00']]], 201)['id'];
+        $this->call('qs', 'POST', "/api/construction/change-orders/$co/submit");
+        self::assertSame(409, $this->callAs('qs2', 'POST', "/api/construction/change-orders/$co/decision", '{"decision":"approved"}'));
+        self::assertSame(404, $this->callAs('qs2', 'POST', '/api/construction/budget-transfers/999/decision', '{"decision":"approved"}'));
+    }
+
+    public function test_advance_payment_is_recovered_from_certificates_and_documents_print(): void
+    {
+        $this->enable('construction');
+        $project = $this->contractProject();
+        $contractUri = "/api/construction/projects/$project/contract";
+        self::assertInvalid($this->callAs('qs', 'PUT', $contractUri, '{"currency":"EUR","advance_amount":"100.00"}'), 'an advance needs a recovery rate');
+        $contract = $this->call('qs', 'PUT', $contractUri, ['currency' => 'EUR', 'advance_amount' => '10000.00', 'advance_recovery_percent' => '20']);
+        self::assertSame(['10000.00', '20.00', null], [$contract['advance_amount'], $contract['advance_recovery_percent'], $contract['advance_invoice_id']]);
+        $item = $this->item($project, 'A1', '100000.00');
+
+        $advance = $this->call('qs', 'POST', "/api/construction/projects/$project/advance/invoice", ['invoice_date' => '2026-03-01'], 201);
+        self::assertSame('10000.00', $this->call('user', 'GET', '/api/invoices/'.$advance['invoice_id'])['total']);
+        self::assertSame(409, $this->callAs('qs', 'POST', "/api/construction/projects/$project/advance/invoice", '{"invoice_date":"2026-03-01"}'));
+        self::assertSame(409, $this->callAs('qs', 'PUT', $contractUri, '{"currency":"EUR","advance_amount":"5000.00","advance_recovery_percent":"20"}'), 'fixed once invoiced');
+        self::assertSame(409, $this->callAs('user', 'PUT', '/api/invoices/'.$advance['invoice_id'], json_encode(['project_id' => $project, 'invoice_date' => '2026-03-01', 'currency' => 'EUR', 'items' => [['description' => 'x', 'amount' => '1.00']]])));
+
+        $base = "/api/construction/projects/$project/payment-applications";
+        $pa1 = $this->call('qs', 'POST', $base, ['period_end' => '2026-03-31', 'lines' => [['item_id' => $item, 'claimed_cumulative' => '20000.00']]], 201)['id'];
+        $this->call('qs', 'POST', "/api/construction/payment-applications/$pa1/submit");
+        $first = $this->call('qs', 'POST', "/api/construction/payment-applications/$pa1/certify", ['certificate_reference' => 'IPC-1', 'certifier_name' => 'J. Engineer', 'certified_on' => '2026-04-02']);
+        // 20000 certified - 1000 retention - 4000 advance recovered (20%).
+        self::assertSame(['4000.00', '15000.00'], [$first['advance_recovered_to_date'], $first['net_due']]);
+        $this->call('qs', 'POST', "/api/construction/payment-applications/$pa1/invoice", ['invoice_date' => '2026-04-03'], 201);
+        self::assertSame(409, $this->callAs('user', 'DELETE', '/api/invoices/'.$advance['invoice_id']), 'certificates already recover the advance');
+
+        $pa2 = $this->call('qs', 'POST', $base, ['period_end' => '2026-04-30', 'lines' => [['item_id' => $item, 'claimed_cumulative' => '80000.00']]], 201);
+        self::assertSame('4000.00', $pa2['previous_advance_recovered']);
+        $this->call('qs', 'POST', '/api/construction/payment-applications/'.$pa2['id'].'/submit');
+        $second = $this->call('qs', 'POST', '/api/construction/payment-applications/'.$pa2['id'].'/certify', ['certificate_reference' => 'IPC-2', 'certifier_name' => 'J. Engineer', 'certified_on' => '2026-05-02']);
+        // Recovery is capped at the advance: (80000 - 4000 - 10000) - (20000 - 1000 - 4000) = 51000.
+        self::assertSame(['10000.00', '51000.00'], [$second['advance_recovered_to_date'], $second['net_due']]);
+
+        self::assertSame(200, $this->callAs('qs', 'GET', '/api/construction/payment-applications/'.$pa2['id'].'/pdf'));
+        self::assertSame('application/pdf', $this->client->getResponse()->headers->get('Content-Type'));
+        self::assertStringStartsWith('%PDF', $this->lastBody);
+        $co = $this->call('qs', 'POST', "/api/construction/projects/$project/change-orders", ['title' => 'Extra <b>door</b>', 'revenue' => '1200.00'], 201)['id'];
+        self::assertSame(200, $this->callAs('qs', 'GET', "/api/construction/change-orders/$co/pdf"));
+        self::assertStringStartsWith('%PDF', $this->lastBody);
+        self::assertSame(403, $this->callAs('user', 'GET', "/api/construction/change-orders/$co/pdf"));
+        self::assertSame(404, $this->callAs('qs', 'GET', '/api/construction/payment-applications/999/pdf'));
+    }
+
+    public function test_compliance_blocks_claims_until_documents_are_valid_and_finance_bills_approved_claims(): void
+    {
+        $this->enable('construction', 'subcontracting');
+        $this->openLedger(['project_expense' => ['5000', 'expense'], 'accounts_payable' => ['2000', 'liability'], 'cash' => ['1000', 'asset']]);
+        $project = $this->contractProject();
+        $code = $this->costCode($project, '01', '50000.00');
+        $supplier = $this->call('admin', 'POST', '/api/inventory/suppliers', ['code' => 'SUB', 'name' => 'Steel Co'], 201)['id'];
+        self::assertInvalid($this->callAs('qs', 'POST', '/api/subcontracts', json_encode(['project_id' => $project, 'supplier_id' => $supplier, 'cost_code_id' => $code, 'title' => 'x', 'value' => '1.00', 'required_documents' => ['horoscope']])));
+        $id = $this->call('qs', 'POST', '/api/subcontracts', ['project_id' => $project, 'supplier_id' => $supplier, 'cost_code_id' => $code, 'title' => 'Steel frame', 'value' => '20000.00', 'retention_percent' => '5', 'required_documents' => ['safety_certificate', 'insurance']], 201)['id'];
+        $detail = $this->call('qs', 'GET', "/api/subcontracts/$id");
+        self::assertSame([['insurance', 'safety_certificate'], false], [$detail['required_documents'], $detail['compliant']]);
+
+        $claim = $this->call('qs', 'POST', "/api/subcontracts/$id/claims", ['period_end' => '2026-03-31', 'claimed_cumulative' => '8000.00', 'supplier_reference' => 'INV-77'], 201)['id'];
+        $this->call('site', 'POST', "/api/subcontracts/claims/$claim/verify");
+        self::assertSame(409, $this->callAs('qs', 'POST', "/api/subcontracts/claims/$claim/approve", '{}'), 'no documents yet');
+        $documents = "/api/subcontracts/suppliers/$supplier/documents";
+        self::assertInvalid($this->callAs('qs', 'POST', $documents, '{"kind":"insurance","reference":"","valid_until":"2099-12-31"}'));
+        self::assertInvalid($this->callAs('qs', 'POST', $documents, '{"kind":"insurance","reference":"POL-1","valid_until":"soon"}'));
+        $this->call('qs', 'POST', $documents, ['kind' => 'insurance', 'reference' => 'POL-1', 'valid_until' => '2099-12-31'], 201);
+        $this->call('qs', 'POST', $documents, ['kind' => 'safety_certificate', 'reference' => 'SAFE-1', 'valid_until' => '2020-01-01'], 201);
+        self::assertSame([true, false], array_column($this->call('qs', 'GET', "/api/subcontracts/$id")['compliance'], 'valid'));
+        self::assertSame(409, $this->callAs('qs', 'POST', "/api/subcontracts/claims/$claim/approve", '{}'), 'the safety certificate expired');
+        self::assertSame(403, $this->callAs('qs', 'POST', "/api/subcontracts/claims/$claim/approve", '{"override_reason":"Renewal in the post"}'), 'only administrators override');
+        $approved = $this->call('admin', 'POST', "/api/subcontracts/claims/$claim/approve", ['override_reason' => 'Renewal in the post']);
+        self::assertSame(['Renewal in the post', 'admin@example.test', '7600.00', true], [$approved['compliance_override'], $approved['compliance_override_by'], $approved['net_payable'], $approved['can_bill']]);
+
+        self::assertSame(403, $this->callAs('qs', 'GET', '/api/subcontracts/claims/payable-queue'));
+        $queue = $this->call('finance', 'GET', '/api/subcontracts/claims/payable-queue');
+        self::assertSame([[$claim, false]], array_map(static fn (array $row): array => [$row['id'], $row['compliant']], $queue));
+        self::assertSame(403, $this->callAs('qs', 'POST', "/api/subcontracts/claims/$claim/payable", '{"bill_date":"2026-04-10"}'));
+        $billed = $this->call('finance', 'POST', "/api/subcontracts/claims/$claim/payable", ['bill_date' => '2026-04-10', 'due_date' => '2026-05-10'], 201);
+        self::assertSame(false, $billed['can_bill']);
+        self::assertNotNull($billed['payable_bill_id']);
+        $bills = array_column($this->call('finance', 'GET', '/api/finance/payables'), null, 'id');
+        self::assertSame(['Steel Co', 'INV-77', '7600.00'], [$bills[$billed['payable_bill_id']]['vendor_name'], $bills[$billed['payable_bill_id']]['vendor_reference'], $bills[$billed['payable_bill_id']]['total']]);
+        self::assertSame(409, $this->callAs('finance', 'POST', "/api/subcontracts/claims/$claim/payable", '{"bill_date":"2026-04-10"}'));
+        self::assertSame([], $this->call('finance', 'GET', '/api/subcontracts/claims/payable-queue'));
+
+        // Renewed certificate: the next claim is approved without an override, and billing needs a reference.
+        $this->call('qs', 'POST', $documents, ['kind' => 'safety_certificate', 'reference' => 'SAFE-2', 'valid_until' => '2099-06-30'], 201);
+        self::assertTrue($this->call('qs', 'GET', "/api/subcontracts/$id")['compliant']);
+        $next = $this->call('qs', 'POST', "/api/subcontracts/$id/claims", ['period_end' => '2026-04-30', 'claimed_cumulative' => '12000.00'], 201)['id'];
+        $this->call('manager', 'POST', "/api/subcontracts/claims/$next/verify");
+        self::assertNull($this->call('qs', 'POST', "/api/subcontracts/claims/$next/approve")['compliance_override']);
+        self::assertInvalid($this->callAs('finance', 'POST', "/api/subcontracts/claims/$next/payable", '{"bill_date":"2026-05-10"}'), 'no reference on the claim');
+        self::assertSame(409, $this->callAs('finance', 'POST', "/api/subcontracts/claims/$next/payable", '{"bill_date":"2026-05-10","vendor_reference":"INV-77"}'), 'duplicate vendor reference');
+        self::assertSame('3800.00', $this->call('finance', 'POST', "/api/subcontracts/claims/$next/payable", ['bill_date' => '2026-05-10', 'vendor_reference' => 'INV-90'], 201)['net_payable']);
+
+        // Expiry reminders go to the quantity surveyor who created the subcontract, once per document and state.
+        $reminders = static::getContainer()->get(\App\Service\ReminderGenerator::class);
+        $reminders->run(new \DateTimeImmutable('2099-06-15 08:00'));
+        $reminders->run(new \DateTimeImmutable('2099-06-16 08:00'));
+        $reminders->run(new \DateTimeImmutable('2099-07-02 08:00'));
+        $messages = array_map(static fn ($notification): string => $notification->getMessage(), static::getContainer()->get(\App\Repository\NotificationRepository::class)->findBy(['user' => $this->users['qs']->getId()], ['id' => 'ASC']));
+        self::assertCount(2, $messages, implode(' | ', $messages));
+        self::assertStringContainsString('Safety certificate of Steel Co (SAFE-2, SC-001) expires on 2099-06-30', $messages[0]);
+        self::assertStringContainsString('expired on 2099-06-30', $messages[1]);
+        self::assertSame(404, $this->callAs('qs', 'GET', '/api/subcontracts/suppliers/999/documents'));
+    }
+
+    public function test_crew_time_rfis_and_punch_list(): void
+    {
+        $this->enable('construction');
+        $project = $this->contractProject();
+        $task = $this->call('user', 'POST', '/api/tasks', ['title' => 'Formwork', 'description' => 'd', 'project_id' => $project, 'start_datetime' => '2026-11-02T07:00:00+00:00', 'end_datetime' => '2026-11-02T16:00:00+00:00'], 201)['id'];
+        $this->call('admin', 'PUT', '/api/operations/users/'.$this->users['user']->getId().'/cost-rate', ['hourly_rate' => '40.00', 'currency' => 'EUR']);
+        $crew = "/api/construction/projects/$project/crew-time";
+        $sheet = ['work_date' => '2026-11-02', 'description' => 'Formwork level 2', 'task_id' => $task, 'rows' => [['user_id' => $this->users['user']->getId(), 'minutes' => 480], ['user_id' => $this->users['manager']->getId(), 'minutes' => 240, 'task_id' => null]]];
+
+        self::assertSame(403, $this->callAs('user', 'POST', $crew, json_encode($sheet)));
+        self::assertInvalid($this->callAs('site', 'POST', $crew, json_encode(['work_date' => (new \DateTimeImmutable('tomorrow'))->format('Y-m-d')] + $sheet)));
+        self::assertInvalid($this->callAs('site', 'POST', $crew, json_encode(['rows' => [['user_id' => 999, 'minutes' => 60]]] + $sheet)));
+        self::assertInvalid($this->callAs('site', 'POST', $crew, json_encode(['rows' => [['user_id' => $this->users['user']->getId(), 'minutes' => 1500]]] + $sheet)));
+        self::assertSame(409, $this->callAs('site', 'POST', $crew, json_encode(['billable' => true] + $sheet)), 'billable time needs a project rate');
+        $recorded = $this->call('site', 'POST', $crew, $sheet, 201);
+        self::assertSame([720, 'site@example.test', [$task, null]], [$recorded['total_minutes'], $recorded['recorded_by'], array_column($recorded['rows'], 'task_id')]);
+        $own = $this->call('user', 'GET', "/api/operations/time-entries?project_id=$project");
+        self::assertSame([[480, 'pending_approval', 'Formwork level 2', $task]], array_map(static fn (array $entry): array => [$entry['duration_minutes'], $entry['approval_status'], $entry['description'], $entry['task_id']], $own), 'one entry in the worker\'s name, for normal approval');
+        self::assertSame(403, $this->callAs('user', 'GET', $crew));
+        self::assertCount(1, $this->call('finance', 'GET', $crew));
+        self::assertCount(1, $this->call('manager', 'GET', $crew), 'the project manager runs the site too');
+
+        // RFIs: open → answered → closed, with reopening.
+        $rfis = "/api/construction/projects/$project/rfis";
+        self::assertSame(403, $this->callAs('user', 'POST', $rfis, '{"subject":"x","question":"y","addressed_to":"z","due_date":"2026-11-10"}'));
+        self::assertFalse($this->call('user', 'GET', $rfis)['can_write']);
+        self::assertInvalid($this->callAs('qs', 'POST', $rfis, '{"subject":"Beam size","question":"","addressed_to":"Architect Ltd","due_date":"2026-11-10"}'));
+        $rfi = $this->call('qs', 'POST', $rfis, ['subject' => 'Beam size at grid C', 'question' => 'Drawing S-101 and A-201 disagree.', 'addressed_to' => 'Structural Partners', 'due_date' => '2026-11-10'], 201);
+        self::assertSame(['RFI-001', 'open'], [$rfi['reference'], $rfi['status']]);
+        $act = '/api/construction/rfis/'.$rfi['id'].'/actions';
+        self::assertSame(409, $this->callAs('site', 'POST', $act, '{"action":"close"}'));
+        self::assertInvalid($this->callAs('site', 'POST', $act, '{"action":"answer"}'));
+        self::assertInvalid($this->callAs('site', 'POST', $act, '{"action":"fly"}'));
+        $this->call('manager', 'POST', $act, ['action' => 'edit', 'due_date' => '2026-11-12']);
+        self::assertSame('answered', $this->call('site', 'POST', $act, ['action' => 'answer', 'answer' => 'Use HEB 300.', 'answered_by' => 'J. Engineer', 'answered_on' => '2026-11-09'])['status']);
+        self::assertInvalid($this->callAs('site', 'POST', $act, '{"action":"reopen","due_date":"2026-11-20"}'));
+        $reopened = $this->call('site', 'POST', $act, ['action' => 'reopen', 'due_date' => '2026-11-20', 'reason' => 'Connection detail still missing']);
+        self::assertSame(['open', null], [$reopened['status'], $reopened['answer']]);
+        self::assertStringContainsString('Previous answer from J. Engineer (2026-11-09)', $reopened['question']);
+        $this->call('site', 'POST', $act, ['action' => 'answer', 'answer' => 'Detail SK-12 attached.', 'answered_by' => 'J. Engineer', 'answered_on' => '2026-11-18']);
+        self::assertSame(['closed', 'qs@example.test'], [$this->call('qs', 'POST', $act, ['action' => 'close'])['status'], $this->json()['closed_by']]);
+        $late = $this->call('qs', 'POST', $rfis, ['subject' => 'Door finish', 'question' => 'Which RAL?', 'addressed_to' => 'Architect Ltd', 'due_date' => '2026-11-10'], 201);
+        self::assertSame('RFI-002', $late['reference']);
+        self::assertSame(['RFI-002'], array_column($this->call('user', 'GET', "$rfis?status=open")['items'], 'reference'));
+        self::assertInvalid($this->callAs('user', 'GET', "$rfis?status=lost"));
+        static::getContainer()->get(\App\Service\ReminderGenerator::class)->run(new \DateTimeImmutable('2026-11-20 08:00'));
+        $notes = $this->call('qs', 'GET', '/api/notifications');
+        $rfiNotes = array_values(array_filter($notes['items'] ?? $notes, static fn (array $note): bool => ($note['subject_type'] ?? null) === 'rfi'));
+        self::assertCount(1, $rfiNotes, 'only the open, overdue RFI reminds');
+        self::assertStringContainsString('RFI-002', $rfiNotes[0]['message']);
+
+        // Punch list: open → ready → closed with evidence; reopen; defects-period items after practical completion.
+        $supplier = $this->call('admin', 'POST', '/api/inventory/suppliers', ['code' => 'TIL', 'name' => 'Tiling Co'], 201)['id'];
+        $punch = "/api/construction/projects/$project/punch-items";
+        self::assertSame(403, $this->callAs('user', 'POST', $punch, '{"title":"x","location":"y"}'));
+        self::assertInvalid($this->callAs('site', 'POST', $punch, json_encode(['title' => 'Cracked tile', 'location' => 'Bath 2.04', 'supplier_id' => 999])));
+        $item = $this->call('site', 'POST', $punch, ['title' => 'Cracked tile', 'description' => 'Two tiles by the shower', 'location' => 'Bath 2.04', 'supplier_id' => $supplier, 'due_date' => '2026-11-15'], 201);
+        self::assertSame(['D-001', 'Tiling Co', false, 'open'], [$item['reference'], $item['responsible'], $item['defects_period'], $item['status']]);
+        $act = '/api/construction/punch-items/'.$item['id'].'/actions';
+        self::assertSame(409, $this->callAs('site', 'POST', $act, '{"action":"close","evidence":"ok"}'));
+        $this->call('qs', 'POST', $act, ['action' => 'ready']);
+        self::assertInvalid($this->callAs('site', 'POST', $act, '{"action":"close"}'));
+        $closed = $this->call('site', 'POST', $act, ['action' => 'close', 'evidence' => 'Inspected 2026-11-14, tiles replaced']);
+        self::assertSame(['closed', 'site@example.test'], [$closed['status'], $closed['closed_by']]);
+        self::assertSame(409, $this->callAs('site', 'POST', $act, json_encode(['action' => 'edit', 'title' => 'x', 'location' => 'y'])));
+        $reopened = $this->call('manager', 'POST', $act, ['action' => 'reopen', 'reason' => 'Grout cracked again']);
+        self::assertSame(['open', null], [$reopened['status'], $reopened['evidence']]);
+        $this->call('site', 'POST', $act, ['action' => 'edit', 'title' => 'Cracked tile and grout', 'location' => 'Bath 2.04', 'description' => $reopened['description']]);
+        self::assertSame('Own team', $this->json()['responsible'], 'an edit replaces the responsible party');
+
+        $this->call('qs', 'PUT', "/api/construction/projects/$project/contract", ['currency' => 'EUR', 'retention_percent' => '5', 'practical_completion_date' => '2026-11-01']);
+        self::assertTrue($this->call('site', 'POST', $punch, ['title' => 'Door rubs', 'location' => 'Flat 3'], 201)['defects_period']);
+        self::assertSame(['D-002', 'D-001'], array_column($this->call('user', 'GET', $punch)['items'], 'reference'));
+        self::assertSame(404, $this->callAs('site', 'POST', '/api/construction/punch-items/999/actions', '{"action":"ready"}'));
+        self::assertSame(409, $this->callAs('user', 'DELETE', "/api/projects/$project"));
+    }
+
+    public function test_cost_report_drill_down_and_portfolio(): void
+    {
+        $this->enable('construction', 'subcontracting');
+        $this->openLedger(self::LEDGER);
+        $project = $this->contractProject();
+        $ground = $this->costCode($project, '01', '500.00');
+        $frame = $this->costCode($project, '02', '300.00');
+        $this->item($project, 'A1', '1000.00');
+        $this->call('admin', 'PUT', '/api/operations/users/'.$this->users['user']->getId().'/cost-rate', ['hourly_rate' => '40.00', 'currency' => 'EUR']);
+        $task = $this->call('user', 'POST', '/api/tasks', ['title' => 'Excavate', 'description' => 'd', 'project_id' => $project, 'start_datetime' => '2026-03-02T09:00:00+00:00', 'end_datetime' => '2026-03-03T17:00:00+00:00'], 201)['id'];
+        $this->call('qs', 'PUT', "/api/construction/tasks/$task/cost-code", ['cost_code_id' => $ground]);
+        $entry = $this->call('user', 'POST', '/api/operations/time-entries', ['project_id' => $project, 'task_id' => $task, 'work_date' => '2026-03-02', 'duration_minutes' => 120, 'description' => 'Dig', 'billable' => false], 201)['id'];
+        $this->call('manager', 'POST', "/api/operations/time-entries/$entry/decision", ['decision' => 'approved']);
+        foreach (['25.00' => $frame, '10.00' => null] as $amount => $code) {
+            $id = $this->call('user', 'POST', '/api/operations/expenses', ['project_id' => $project, 'description' => 'Hire '.$amount, 'amount' => (string) $amount, 'currency' => 'EUR', 'expense_date' => '2026-03-03'], 201)['id'];
+            $this->call('manager', 'POST', "/api/operations/expenses/$id/decision", ['decision' => 'approved']);
+            if ($code !== null) {
+                $this->call('qs', 'PUT', "/api/construction/expenses/$id/cost-code", ['cost_code_id' => $code]);
+            }
+        }
+        $supplier = $this->call('admin', 'POST', '/api/inventory/suppliers', ['code' => 'SUB', 'name' => 'Ground Co'], 201)['id'];
+        $this->call('qs', 'POST', '/api/subcontracts', ['project_id' => $project, 'supplier_id' => $supplier, 'cost_code_id' => $ground, 'title' => 'Earthworks', 'value' => '300.00', 'required_documents' => []], 201);
+
+        $sources = "/api/construction/projects/$project/cost-report/sources";
+        self::assertSame(403, $this->callAs('user', 'GET', "$sources?cost_code_id=$ground"));
+        $groundRows = $this->call('qs', 'GET', "$sources?cost_code_id=$ground");
+        self::assertSame([['Excavate', 120, '80.00']], array_map(static fn (array $row): array => [$row['task_title'], $row['minutes'], $row['cost']], $groundRows['time_by_task']));
+        self::assertSame([[], ['SC-001']], [$groundRows['expenses'], array_column($groundRows['subcontracts'], 'reference')]);
+        self::assertSame(['Hire 25.00'], array_column($this->call('qs', 'GET', "$sources?cost_code_id=$frame")['expenses'], 'description'));
+        $unallocated = $this->call('qs', 'GET', $sources);
+        self::assertSame([['Hire 10.00'], [], []], [array_column($unallocated['expenses'], 'description'), $unallocated['time_by_task'], $unallocated['subcontracts']]);
+        self::assertSame(404, $this->callAs('qs', 'GET', "$sources?cost_code_id=999"));
+        self::assertInvalid($this->callAs('qs', 'GET', "$sources?cost_code_id=abc"));
+
+        // Portfolio: forecast cost 01 = 80 + 300 committed + 120 rest = 500; 02 = 25 + 275 = 300; unallocated 10.
+        $finished = $this->contractProject();
+        $this->item($finished, 'B1', '200.00');
+        $this->call('user', 'PUT', "/api/projects/$finished", ['status' => 'completed']);
+        self::assertSame(403, $this->callAs('user', 'GET', '/api/construction/portfolio'));
+        $portfolio = $this->call('qs', 'GET', '/api/construction/portfolio');
+        self::assertCount(1, $portfolio['projects'], 'finished projects are left out by default');
+        $row = $portfolio['projects'][0];
+        self::assertSame(['1000.00', '0.00', '1000.00', '810.00', '115.00', '190.00', '0.00', 0, 0], [$row['contract'], $row['certified'], $row['backlog'], $row['forecast_cost'], $row['actual_cost'], $row['margin'], $row['retention_receivable'], $row['open_rfis'], $row['open_punch_items']]);
+        $all = $this->call('qs', 'GET', '/api/construction/portfolio?include_finished=1');
+        self::assertCount(2, $all['projects']);
+        self::assertSame([['EUR', '1200.00', '1200.00']], array_map(static fn (array $total): array => [$total['currency'], $total['contract'], $total['backlog']], $all['totals']));
+    }
 }
+

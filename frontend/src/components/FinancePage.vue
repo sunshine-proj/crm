@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { whenModule } from "../lib/modules";
+import { hasModule, whenModule } from "../lib/modules";
+import SubcontractPayablesPanel from "./SubcontractPayablesPanel.vue";
 import { computed, onMounted, ref } from "vue";
 import { getOrganizationDefaultCurrency } from "../lib/organizationSettings";
 
@@ -508,6 +509,7 @@ async function recordBillPayment(bill: Bill) {
     </template>
 
     <template v-else-if="tab === 'Receivables & payables'">
+      <SubcontractPayablesPanel v-if="hasModule('subcontracting')" @billed="loadFinance" />
       <section class="finance-section">
         <div class="finance-section-heading"><div><p class="card-kicker">Accounts payable</p><h2>Record a vendor bill</h2></div></div>
         <form class="finance-inline-form finance-bill-form" @submit.prevent="createBill">

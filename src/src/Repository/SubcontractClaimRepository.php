@@ -58,6 +58,19 @@ class SubcontractClaimRepository extends ServiceEntityRepository
         return $approved;
     }
 
+    /** @return list<SubcontractClaim> approved claims with an amount payable that have no vendor bill yet, oldest first */
+    public function awaitingPayable(): array
+    {
+        return $this->createQueryBuilder('claim')
+            ->innerJoin('claim.agreement', 'agreement')->addSelect('agreement')
+            ->innerJoin('agreement.supplier', 'supplier')->addSelect('supplier')
+            ->andWhere('claim.status = :approved')->setParameter('approved', 'approved')
+            ->andWhere('claim.payableBill IS NULL')
+            ->andWhere('claim.netPayableMinor > 0')
+            ->orderBy('claim.decidedAt', 'ASC')
+            ->getQuery()->getResult();
+    }
+
     /** @return list<SubcontractClaim> submitted claims of the given projects (all projects when null), oldest first */
     public function awaitingVerification(?array $projectIds): array
     {

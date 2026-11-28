@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { amountForPercent, amountTone, claimLines, formatAmount, parseAmount, percentOfItem, subtractAmounts, sumAmounts, workforcePayload } from "./construction";
+import { amountForPercent, amountTone, claimLines, complianceText, crewRows, daysUntil, hoursToMinutes, formatAmount, parseAmount, percentOfItem, subtractAmounts, sumAmounts, workforcePayload } from "./construction";
 
 describe("construction amounts", () => {
   it("parses decimal strings into minor units", () => {
@@ -64,5 +64,39 @@ describe("site diary workforce", () => {
   it("flags negative amounts", () => {
     expect(amountTone("-10.00")).toBe("bad");
     expect(amountTone("0.00")).toBe("neutral");
+  });
+});
+
+describe("subcontractor compliance", () => {
+  it("counts calendar days and describes each required document", () => {
+    expect(daysUntil("2026-12-01", "2026-11-28")).toBe(3);
+    expect(daysUntil("2026-11-27", "2026-11-28")).toBe(-1);
+    expect(complianceText({ kind: "insurance", reference: null, valid_until: null, valid: false }, "2026-11-28")).toBe("missing");
+    expect(complianceText({ kind: "insurance", reference: "P", valid_until: "2026-11-01", valid: false }, "2026-11-28")).toBe("expired 2026-11-01");
+    expect(complianceText({ kind: "insurance", reference: "P", valid_until: "2026-12-10", valid: true }, "2026-11-28")).toBe("expires 2026-12-10");
+    expect(complianceText({ kind: "insurance", reference: "P", valid_until: "2027-06-30", valid: true }, "2026-11-28")).toBe("valid to 2027-06-30");
+  });
+});
+
+describe("crew sheet rows", () => {
+  it("parses hours as decimals or clock time", () => {
+    expect(hoursToMinutes("8")).toBe(480);
+    expect(hoursToMinutes("7.5")).toBe(450);
+    expect(hoursToMinutes("7,25")).toBe(435);
+    expect(hoursToMinutes("7:30")).toBe(450);
+    expect(hoursToMinutes("0")).toBeNull();
+    expect(hoursToMinutes("25")).toBeNull();
+    expect(hoursToMinutes("7:75")).toBeNull();
+  });
+
+  it("builds the payload and keeps the row's task choice", () => {
+    expect(crewRows([{ user_id: "3", hours: "8", task_id: "" }, { user_id: "", hours: "", task_id: "" }, { user_id: "4", hours: "4", task_id: "none" }, { user_id: "5", hours: "2", task_id: "9" }])).toEqual([
+      { user_id: 3, minutes: 480 },
+      { user_id: 4, minutes: 240, task_id: null },
+      { user_id: 5, minutes: 120, task_id: 9 },
+    ]);
+    expect(crewRows([{ user_id: "", hours: "8", task_id: "" }])).toBe("Choose the worker for each row.");
+    expect(crewRows([{ user_id: "3", hours: "x", task_id: "" }])).toBe("Hours are like 8, 7.5 or 7:30, up to 24.");
+    expect(crewRows([])).toBe("Add at least one worker.");
   });
 });

@@ -55,6 +55,10 @@ class SubcontractAgreement
     #[ORM\Column(length: 16)]
     private string $status = 'active';
 
+    /** @var list<string> SubcontractorDocument kinds that must be valid before claims are approved or billed */
+    #[ORM\Column(type: Types::JSON, options: ['default' => '[]'])]
+    private array $requiredDocuments = [];
+
     #[ORM\ManyToOne(targetEntity: User::class)]
     #[ORM\JoinColumn(nullable: false, onDelete: 'RESTRICT')]
     private User $createdBy;
@@ -99,6 +103,24 @@ class SubcontractAgreement
     public function getStatus(): string { return $this->status; }
     public function isActive(): bool { return $this->status === 'active'; }
     public function getCreatedBy(): User { return $this->createdBy; }
+    /** @return list<string> */
+    public function getRequiredDocuments(): array { return $this->requiredDocuments; }
+
+    /** @param list<string> $kinds */
+    public function requireDocuments(array $kinds): static
+    {
+        foreach ($kinds as $kind) {
+            if (!in_array($kind, SubcontractorDocument::KINDS, true)) {
+                throw new \InvalidArgumentException('Required documents must be chosen from '.implode(', ', SubcontractorDocument::KINDS).'.');
+            }
+        }
+        $kinds = array_values(array_unique($kinds));
+        sort($kinds);
+        $this->requiredDocuments = $kinds;
+        $this->updatedAt = new \DateTimeImmutable();
+
+        return $this;
+    }
     public function getCreatedAt(): \DateTimeImmutable { return $this->createdAt; }
 
     public function describe(string $title, string $scope): static

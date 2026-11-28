@@ -17,6 +17,8 @@ final class ConstructionContractInput
         public readonly ?string $client_reference = null,
         public readonly ?string $practical_completion_date = null,
         public readonly ?string $defects_liability_end_date = null,
+        public readonly ?string $advance_amount = null,
+        public readonly ?string $advance_recovery_percent = null,
     ) {
     }
 

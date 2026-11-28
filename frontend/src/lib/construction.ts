@@ -7,6 +7,7 @@ export type ContractItem = { id: number; code: string; description: string; amou
 export type Contract = {
   id: number; project_id: number; currency: string; retention_percent: string; tax_code: string | null; client_reference: string | null;
   practical_completion_date: string | null; defects_liability_end_date: string | null; billing_started: boolean;
+  advance_amount: string; advance_recovery_percent: string; advance_invoice_id: number | null; advance_invoice_number: string | null;
   original_value: string; approved_variations: string; contract_value: string; items: ContractItem[];
 };
 export type CostCode = { id: number; code: string; name: string; budget: string; forecast_to_complete: string | null; forecast_updated_by: string | null; forecast_updated_at: string | null };
@@ -35,6 +36,7 @@ export type ApplicationLine = { item_id: number; code: string; description: stri
 export type PaymentApplication = {
   id: number; reference: string; period_end: string; status: ApplicationStatus; currency: string; retention_percent: string; lines: ApplicationLine[];
   claimed_to_date: string; previous_certified: string; previous_retention: string; certified_to_date: string | null; retention_to_date: string | null; net_due: string | null;
+  previous_advance_recovered: string; advance_recovered_to_date: string | null;
   certificate_reference: string | null; certifier_name: string | null; certified_on: string | null; invoice_id: number | null; invoice_number: string | null; can_invoice: boolean;
 };
 export type Retention = {
@@ -47,10 +49,20 @@ export type SubcontractClaim = {
   number: number; period_end: string; supplier_reference: string | null; status: ClaimStatus; currency: string; claimed_to_date: string; previous_approved: string;
   claimed_this_period: string; verified_to_date: string | null; approved_to_date: string | null; retention_to_date: string | null; net_payable: string | null;
   verified_by: string | null; decided_by: string | null; comment: string | null;
+  compliance_override: string | null; compliance_override_by: string | null; payable_bill_id: number | null; can_bill: boolean; compliant?: boolean;
 };
+export type DocumentKind = "insurance" | "licence" | "safety_certificate" | "tax_clearance";
+export type SubcontractorDocument = { id: number; kind: DocumentKind; reference: string; valid_until: string; valid: boolean; recorded_by: string };
+export type ComplianceRow = { kind: DocumentKind; reference: string | null; valid_until: string | null; valid: boolean };
+export type BudgetTransfer = {
+  id: number; from_cost_code_id: number; from_cost_code: string; to_cost_code_id: number; to_cost_code: string; amount: string; reason: string;
+  status: "submitted" | "approved" | "rejected"; requested_by: string; decided_by: string | null; decision_comment: string | null; created_at: string;
+};
+export type ForecastEntry = { id: number; previous: string | null; forecast_to_complete: string | null; recorded_by: string; recorded_at: string };
 export type Subcontract = {
   id: number; reference: string; supplier_id: number; supplier_name: string; cost_code_id: number; cost_code: string; title: string; scope: string;
   value: string; currency: string; retention_percent: string; approved_to_date: string; remaining: string; status: "active" | "closed"; claims?: SubcontractClaim[];
+  required_documents: DocumentKind[]; compliance?: ComplianceRow[]; compliant?: boolean;
 };
 export type WorkforceRow = { trade: string; company: string; headcount: number };
 export type DiaryEntry = {
@@ -62,6 +74,8 @@ export type DiaryList = { can_write: boolean; entries: DiaryEntry[] };
 export const changeOrderStatusLabels: Record<ChangeOrderStatus, string> = { draft: "Draft", submitted: "Awaiting decision", approved: "Approved", rejected: "Rejected", withdrawn: "Withdrawn" };
 export const applicationStatusLabels: Record<ApplicationStatus, string> = { draft: "Draft", submitted: "Submitted to client", certified: "Certified", invoiced: "Invoiced" };
 export const claimStatusLabels: Record<ClaimStatus, string> = { submitted: "Awaiting site check", verified: "Verified on site", approved: "Approved", rejected: "Rejected" };
+export const documentKindLabels: Record<DocumentKind, string> = { insurance: "Insurance", licence: "Licence", safety_certificate: "Safety certificate", tax_clearance: "Tax clearance" };
+export const transferStatusLabels: Record<BudgetTransfer["status"], string> = { submitted: "Awaiting decision", approved: "Approved", rejected: "Rejected" };
 export const originLabels = { client_instruction: "Client instruction", contractor_claim: "Contractor claim" } as const;
 export const diarySections = [
   { key: "work_done", label: "Work done" },
@@ -149,4 +163,67 @@ export function workforcePayload(rows: { trade: string; company: string; headcou
 /** Tone for an amount that should not be negative (variance, margin): "bad" below zero. */
 export function amountTone(value: string): "bad" | "neutral" {
   return (parseAmount(value, true) ?? 0) < 0 ? "bad" : "neutral";
+}
+
+/** Days from today (YYYY-MM-DD) until a date; negative when it has passed. Calendar days in UTC, no time of day. */
+export function daysUntil(date: string, today: string): number {
+  return Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000);
+}
+
+/** Compliance badge text for a required document row. */
+export function complianceText(row: ComplianceRow, today: string, warningDays = 30): string {
+  if (!row.valid_until) return "missing";
+  const days = daysUntil(row.valid_until, today);
+  if (days < 0) return `expired ${row.valid_until}`;
+  return days <= warningDays ? `expires ${row.valid_until}` : `valid to ${row.valid_until}`;
+}
+
+export type RfiStatus = "open" | "answered" | "closed";
+export type Rfi = {
+  id: number; reference: string; subject: string; question: string; addressed_to: string; due_date: string; overdue: boolean; status: RfiStatus;
+  answer: string | null; answered_by: string | null; answered_on: string | null; raised_by: string; closed_by: string | null; can_edit: boolean;
+};
+export type PunchStatus = "open" | "ready_for_inspection" | "closed";
+export type PunchItem = {
+  id: number; reference: string; title: string; description: string; location: string; supplier_id: number | null; responsible: string; due_date: string | null;
+  overdue: boolean; status: PunchStatus; defects_period: boolean; evidence: string | null; raised_by: string; closed_by: string | null; can_edit: boolean;
+};
+export type CrewSheet = { id: number; work_date: string; description: string; rows: { time_entry_id: number; user_id: number; user_email: string; task_id: number | null; minutes: number }[]; total_minutes: number; recorded_by: string };
+export type CostSources = {
+  cost_code_id: number | null; currency: string;
+  time_by_task: { task_id: number | null; task_title: string; minutes: number; cost: string | null }[];
+  expenses: { id: number; expense_date: string; description: string; submitter_email: string; amount: string }[];
+  subcontracts: { id: number; reference: string; title: string; supplier_name: string; status: string; value: string; approved_to_date: string }[];
+};
+export type PortfolioRow = {
+  project_id: number; project_title: string; client_title: string | null; status: string; currency: string; percent_complete: string | null; margin_warning: boolean;
+  open_rfis: number; open_punch_items: number; practical_completion_date: string | null; contract: string; certified: string; backlog: string; forecast_cost: string;
+  actual_cost: string; margin: string; retention_receivable: string; retention_payable: string; over_under_billing: string;
+};
+export type Portfolio = { projects: PortfolioRow[]; totals: (Omit<PortfolioRow, "project_id" | "project_title" | "client_title" | "status" | "percent_complete" | "margin_warning" | "open_rfis" | "open_punch_items" | "practical_completion_date">)[] };
+
+export const rfiStatusLabels: Record<RfiStatus, string> = { open: "Awaiting answer", answered: "Answered", closed: "Closed" };
+export const punchStatusLabels: Record<PunchStatus, string> = { open: "Open", ready_for_inspection: "Ready for inspection", closed: "Closed" };
+
+/** Crew sheet rows typed in the form: hours as "8", "7.5" or "7:30"; blank rows dropped. Returns an error text when invalid. */
+export function crewRows(rows: { user_id: string; hours: string; task_id: string }[]): { user_id: number; minutes: number; task_id?: number | null }[] | string {
+  const result: { user_id: number; minutes: number; task_id?: number | null }[] = [];
+  for (const row of rows) {
+    if (!row.user_id && row.hours.trim() === "") continue;
+    if (!row.user_id) return "Choose the worker for each row.";
+    const minutes = hoursToMinutes(row.hours);
+    if (minutes === null) return "Hours are like 8, 7.5 or 7:30, up to 24.";
+    result.push({ user_id: Number(row.user_id), minutes, ...(row.task_id === "" ? {} : { task_id: row.task_id === "none" ? null : Number(row.task_id) }) });
+  }
+  return result.length ? result : "Add at least one worker.";
+}
+
+export function hoursToMinutes(text: string): number | null {
+  const value = text.trim();
+  const clock = /^(\d{1,2}):([0-5]\d)$/.exec(value);
+  const decimal = /^(\d{1,2})(?:[.,](\d{1,2}))?$/.exec(value);
+  let minutes: number | null = null;
+  if (clock) minutes = Number(clock[1]) * 60 + Number(clock[2]);
+  else if (decimal) minutes = Number(decimal[1]) * 60 + Math.round((Number((decimal[2] ?? "0").padEnd(2, "0")) * 60) / 100);
+  return minutes !== null && minutes >= 1 && minutes <= 1440 ? minutes : null;
 }

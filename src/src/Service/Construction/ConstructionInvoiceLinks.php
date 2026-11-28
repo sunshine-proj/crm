@@ -3,6 +3,7 @@
 namespace App\Service\Construction;
 
 use App\Entity\Invoice;
+use App\Repository\ConstructionContractRepository;
 use App\Repository\PaymentApplicationRepository;
 use App\Repository\RetentionReleaseRepository;
 use Doctrine\ORM\EntityManagerInterface;
@@ -17,6 +18,7 @@ final class ConstructionInvoiceLinks
     public function __construct(
         private readonly PaymentApplicationRepository $applications,
         private readonly RetentionReleaseRepository $releases,
+        private readonly ConstructionContractRepository $contracts,
         private readonly EntityManagerInterface $entityManager,
     ) {
     }
@@ -30,6 +32,23 @@ final class ConstructionInvoiceLinks
         if ($this->releases->count(['invoice' => $invoice]) > 0) {
             return 'This invoice was generated from a retention release; delete the draft and release the retention again instead of editing it.';
         }
+        if ($this->contracts->count(['advanceInvoice' => $invoice]) > 0) {
+            return 'This invoice was generated from the contract advance; change the advance on the contract instead of editing it.';
+        }
+
+        return null;
+    }
+
+    /** Why the draft cannot be deleted, or null: an advance invoice stays once certificates have recovered part of it. */
+    public function deleteRefusal(Invoice $invoice): ?string
+    {
+        foreach ($this->contracts->findBy(['advanceInvoice' => $invoice]) as $contract) {
+            foreach ($this->applications->findBy(['project' => $contract->getProject()]) as $application) {
+                if (($application->getAdvanceRecoveredMinor() ?? 0) > 0) {
+                    return 'Certificates already recover this advance, so its invoice cannot be deleted; correct it with a credit note after issuing.';
+                }
+            }
+        }
 
         return null;
     }
@@ -42,6 +61,9 @@ final class ConstructionInvoiceLinks
         }
         foreach ($this->releases->findBy(['invoice' => $invoice]) as $release) {
             $this->entityManager->remove($release);
+        }
+        foreach ($this->contracts->findBy(['advanceInvoice' => $invoice]) as $contract) {
+            $contract->releaseAdvanceInvoice();
         }
     }
 }

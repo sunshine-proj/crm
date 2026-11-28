@@ -20,6 +20,9 @@ final class SubcontractInput
         public readonly ?string $scope = null,
         public readonly ?string $value = null,
         public readonly ?string $retention_percent = null,
+        /** @var list<string>|null */
+        #[Assert\Count(max: 10)]
+        public readonly ?array $required_documents = null,
         #[Assert\Choice(choices: ['active', 'closed'])]
         public readonly ?string $status = null,
     ) {

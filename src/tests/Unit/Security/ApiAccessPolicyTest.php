@@ -72,6 +72,11 @@ final class ApiAccessPolicyTest extends TestCase
         'api_subcontracts_claims_queue', 'api_subcontracts_claims_verify',
         // Rejecting a claim: quantity surveyors any open claim, site managers and project managers a submitted one (inline).
         'api_subcontracts_claims_reject',
+        // RFIs and punch list: readable by all; site managers, project managers and quantity surveyors write (inline).
+        'api_construction_site_rfis_list', 'api_construction_site_rfis_create', 'api_construction_site_rfis_progress',
+        'api_construction_site_punch_items_list', 'api_construction_site_punch_items_create', 'api_construction_site_punch_items_progress',
+        // Crew sheets: site managers and the project manager record; they and finance read (inline).
+        'api_construction_site_crew_time_list', 'api_construction_site_crew_time_create',
     ];
 
     /** Construction commercial routes that require ROLE_QUANTITY_SURVEYOR (administrators inherit it). */
@@ -91,6 +96,11 @@ final class ApiAccessPolicyTest extends TestCase
         'api_construction_payment_applications_invoice', 'api_construction_retention_show', 'api_construction_retention_release',
         'api_subcontracts_list', 'api_subcontracts_create', 'api_subcontracts_show', 'api_subcontracts_update',
         'api_subcontracts_claims_create', 'api_subcontracts_claims_approve',
+        'api_construction_cost_codes_forecast_history', 'api_construction_budget_transfers_list',
+        'api_construction_budget_transfers_create', 'api_construction_budget_transfers_decide',
+        'api_construction_change_orders_pdf', 'api_construction_payment_applications_pdf', 'api_construction_advance_invoice',
+        'api_subcontracts_documents_list', 'api_subcontracts_documents_create',
+        'api_construction_cost_report_sources', 'api_construction_portfolio',
     ];
 
     /** Routes that require ROLE_FINANCE (administrators inherit it). */
@@ -122,6 +132,8 @@ final class ApiAccessPolicyTest extends TestCase
         'api_sales_products_update',
         'api_sales_payments_list',
         'api_sales_payments_create',
+        // Subcontractor claims are billed as vendor bills by finance (payables).
+        'api_subcontracts_claims_payable_queue', 'api_subcontracts_claims_payable',
     ];
 
     /** Stock-changing routes that require ROLE_INVENTORY (administrators inherit it; finance users do not). */

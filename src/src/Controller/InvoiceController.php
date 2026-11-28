@@ -351,6 +351,10 @@ final class InvoiceController extends AbstractController
 		foreach ($this->timeEntryRepository->findBy(['invoice' => $invoice]) as $entry) {
 			$entry->setInvoice(null);
 		}
+		$refusal = $this->constructionLinks->deleteRefusal($invoice);
+		if ($refusal !== null) {
+			return $this->json(['error' => $refusal], JsonResponse::HTTP_CONFLICT);
+		}
 		$this->constructionLinks->releaseDraft($invoice);
 		$this->entityManager->remove($invoice);
 		$this->entityManager->flush();

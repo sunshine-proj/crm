@@ -59,6 +59,33 @@ class TimeEntryRepository extends ServiceEntityRepository
         ], $rows);
     }
 
+    /**
+     * Approved time of a project per task (task null: time without a task) with the task's cost code, minutes and
+     * labor cost per cost currency. Totals per task only, never per person.
+     *
+     * @return list<array{task_id: int|null, task_title: string|null, cost_code_id: int|null, currency: string|null, minutes: int, cost: int}>
+     */
+    public function approvedCostByTask(int $projectId): array
+    {
+        $rows = $this->createQueryBuilder('entry')
+            ->select('task.id AS task_id', 'task.title AS task_title', 'IDENTITY(task.costCode) AS cost_code_id', 'entry.costCurrency AS currency', 'SUM(entry.durationMinutes) AS minutes', 'COALESCE(SUM(entry.costMinor), 0) AS cost')
+            ->leftJoin('entry.task', 'task')
+            ->andWhere('IDENTITY(entry.project) = :projectId')->setParameter('projectId', $projectId)
+            ->andWhere('entry.approvalStatus = :approved')->setParameter('approved', 'approved')
+            ->groupBy('task.id')->addGroupBy('task.title')->addGroupBy('cost_code_id')->addGroupBy('entry.costCurrency')
+            ->orderBy('task.title', 'ASC')
+            ->getQuery()->getArrayResult();
+
+        return array_map(static fn (array $row): array => [
+            'task_id' => $row['task_id'] !== null ? (int) $row['task_id'] : null,
+            'task_title' => $row['task_title'],
+            'cost_code_id' => $row['cost_code_id'] !== null ? (int) $row['cost_code_id'] : null,
+            'currency' => $row['currency'],
+            'minutes' => (int) $row['minutes'],
+            'cost' => (int) $row['cost'],
+        ], $rows);
+    }
+
     /** @return list<TimeEntry> entries the scope may see, newest first */
     public function findVisible(TimeScope $scope, TimeEntryFilter $filter, int $limit = 1000): array
     {

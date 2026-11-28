@@ -3761,3 +3761,29 @@ input[type="radio"] {
     flex-wrap: wrap;
   }
 }
+.construction-compliance {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-subtle);
+  border-radius: 8px;
+}
+.construction-check {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  margin-right: 14px;
+}
+.construction-link {
+  padding: 0;
+  border: 0;
+  color: var(--accent);
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.construction-link:hover {
+  text-decoration: underline;
+}

@@ -5,6 +5,9 @@ import type { Contract, CostCode } from "../lib/construction";
 import { hasModule } from "../lib/modules";
 import { isQuantitySurveyorToken } from "../lib/session";
 import ChangeOrdersPanel from "./ChangeOrdersPanel.vue";
+import CrewTimePanel from "./CrewTimePanel.vue";
+import PunchListPanel from "./PunchListPanel.vue";
+import RfiPanel from "./RfiPanel.vue";
 import ConstructionCostPanel from "./ConstructionCostPanel.vue";
 import ProgressBillingPanel from "./ProgressBillingPanel.vue";
 import SiteDiaryPanel from "./SiteDiaryPanel.vue";
@@ -20,8 +23,12 @@ const isSurveyor = isQuantitySurveyorToken(localStorage.getItem("crm_token"));
 const tabs = computed(() => [
   ...(isSurveyor ? ["Cost control", "Change orders", "Billing"] : []),
   ...(isSurveyor && hasModule("subcontracting") ? ["Subcontracts"] : []),
-  "Site",
+  "Site diary",
+  "RFIs",
+  "Punch list",
+  ...(hasModule("time_tracking") ? ["Crew time"] : []),
 ]);
+const siteTabs = ["Site diary", "RFIs", "Punch list", "Crew time"];
 const tab = ref(tabs.value[0]);
 const contract = ref<Contract | null>(null);
 const costCodes = ref<CostCode[]>([]);
@@ -65,12 +72,15 @@ watch(() => props.projectId, loadContract);
     <p v-else-if="isLoading" class="muted">Loading the contract…</p>
 
     <ConstructionCostPanel v-if="tab === 'Cost control'" :project-id="projectId" :contract="contract" :cost-codes="costCodes" @changed="loadContract" />
-    <template v-else-if="tab !== 'Site' && !contract && !isLoading">
+    <template v-else-if="!siteTabs.includes(tab) && !contract && !isLoading">
       <p class="sales-notice">Set up the contract under Cost control first.</p>
     </template>
     <ChangeOrdersPanel v-else-if="tab === 'Change orders' && contract" :project-id="projectId" :contract="contract" :cost-codes="costCodes" @changed="loadContract" />
     <ProgressBillingPanel v-else-if="tab === 'Billing' && contract" :project-id="projectId" :contract="contract" @changed="loadContract" />
     <SubcontractsPanel v-else-if="tab === 'Subcontracts' && contract" :project-id="projectId" :contract="contract" :cost-codes="costCodes" />
-    <SiteDiaryPanel v-if="tab === 'Site'" :project-id="projectId" />
+    <SiteDiaryPanel v-if="tab === 'Site diary'" :project-id="projectId" />
+    <RfiPanel v-if="tab === 'RFIs'" :project-id="projectId" />
+    <PunchListPanel v-if="tab === 'Punch list'" :project-id="projectId" />
+    <CrewTimePanel v-if="tab === 'Crew time'" :project-id="projectId" />
   </section>
 </template>

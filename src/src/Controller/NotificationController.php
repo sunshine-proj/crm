@@ -139,7 +139,7 @@ final class NotificationController extends AbstractController
     private function hiddenSubjectTypes(User $user): array
     {
         $hidden = [];
-        foreach (['task' => 'projects', 'project' => 'projects', 'document' => 'document_management', 'timesheet' => 'time_tracking'] as $type => $module) {
+        foreach (['task' => 'projects', 'project' => 'projects', 'document' => 'document_management', 'timesheet' => 'time_tracking', 'subcontract' => 'subcontracting', 'rfi' => 'construction', 'punch_item' => 'construction'] as $type => $module) {
             if (!$this->modules->isAvailableTo($module, $user)) {
                 $hidden[] = $type;
             }

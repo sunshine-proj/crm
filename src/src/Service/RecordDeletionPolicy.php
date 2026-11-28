@@ -6,6 +6,9 @@ use App\Entity\Client;
 use App\Entity\Project;
 use App\Repository\ConstructionContractRepository;
 use App\Repository\ExpenseRepository;
+use App\Repository\CrewTimesheetRepository;
+use App\Repository\PunchItemRepository;
+use App\Repository\RfiRepository;
 use App\Repository\SiteDiaryEntryRepository;
 use App\Repository\ProjectDocumentRepository;
 use App\Repository\SalesDocumentRepository;
@@ -26,6 +29,9 @@ final class RecordDeletionPolicy
         private readonly SalesDocumentRepository $salesDocuments,
         private readonly ConstructionContractRepository $constructionContracts,
         private readonly SiteDiaryEntryRepository $siteDiary,
+        private readonly RfiRepository $rfis,
+        private readonly PunchItemRepository $punchItems,
+        private readonly CrewTimesheetRepository $crewSheets,
     ) {
     }
 
@@ -39,6 +45,9 @@ final class RecordDeletionPolicy
             // The contract anchors cost codes, change orders, payment applications and subcontracts.
             'construction contract' => $this->constructionContracts->count(['project' => $project]),
             'site diary entries' => $this->siteDiary->count(['project' => $project]),
+            'RFIs' => $this->rfis->count(['project' => $project]),
+            'punch items' => $this->punchItems->count(['project' => $project]),
+            'crew sheets' => $this->crewSheets->count(['project' => $project]),
         ]);
     }
 

@@ -10,7 +10,7 @@ use Doctrine\ORM\Mapping as ORM;
  * A progress claim to the client for a period: cumulative progress per contract item, then the amounts the client's
  * certifier accepted. Lifecycle draft → submitted → certified → invoiced; a submitted claim can be returned to draft.
  * All amounts are cumulative to date except `net_due`, which is what this certificate adds:
- * (certified − retention) − (previously certified − previous retention).
+ * (certified − retention − advance recovered) − (the same three amounts on the previous certificate).
  */
 #[ORM\Entity(repositoryClass: PaymentApplicationRepository::class)]
 #[ORM\Table(name: 'payment_application')]
@@ -54,8 +54,15 @@ class PaymentApplication
     #[ORM\Column(type: Types::BIGINT)]
     private int $previousRetentionMinor;
 
+    #[ORM\Column(type: Types::BIGINT, options: ['default' => 0])]
+    private int $previousAdvanceRecoveredMinor = 0;
+
     #[ORM\Column(type: Types::BIGINT)]
     private int $claimedMinor = 0;
+
+    /** Advance recovered to date (cumulative), set on certification. */
+    #[ORM\Column(type: Types::BIGINT, nullable: true)]
+    private ?int $advanceRecoveredMinor = null;
 
     #[ORM\Column(type: Types::BIGINT, nullable: true)]
     private ?int $certifiedMinor = null;
@@ -96,7 +103,7 @@ class PaymentApplication
     #[ORM\Column]
     private \DateTimeImmutable $updatedAt;
 
-    public function __construct(Project $project, int $number, User $createdBy, string $currency, int $retentionBp, int $previousCertifiedMinor, int $previousRetentionMinor)
+    public function __construct(Project $project, int $number, User $createdBy, string $currency, int $retentionBp, int $previousCertifiedMinor, int $previousRetentionMinor, int $previousAdvanceRecoveredMinor = 0)
     {
         if ($number < 1) {
             throw new \InvalidArgumentException('Payment application numbers start at 1.');
@@ -108,6 +115,7 @@ class PaymentApplication
         $this->retentionBp = $retentionBp;
         $this->previousCertifiedMinor = $previousCertifiedMinor;
         $this->previousRetentionMinor = $previousRetentionMinor;
+        $this->previousAdvanceRecoveredMinor = $previousAdvanceRecoveredMinor;
         $this->periodEnd = new \DateTimeImmutable('today');
         $this->createdAt = new \DateTimeImmutable();
         $this->updatedAt = $this->createdAt;
@@ -126,6 +134,8 @@ class PaymentApplication
     public function getPreviousCertifiedMinor(): int { return $this->previousCertifiedMinor; }
     public function getPreviousRetentionMinor(): int { return $this->previousRetentionMinor; }
     public function getClaimedMinor(): int { return $this->claimedMinor; }
+    public function getPreviousAdvanceRecoveredMinor(): int { return $this->previousAdvanceRecoveredMinor; }
+    public function getAdvanceRecoveredMinor(): ?int { return $this->advanceRecoveredMinor; }
     public function getCertifiedMinor(): ?int { return $this->certifiedMinor; }
     public function getRetentionMinor(): ?int { return $this->retentionMinor; }
     public function getNetDueMinor(): ?int { return $this->netDueMinor; }
@@ -176,7 +186,7 @@ class PaymentApplication
     /**
      * @param array<int, int> $certifiedByItem cumulative certified amount per contract item id
      */
-    public function certify(array $certifiedByItem, int $retentionMinor, string $reference, string $certifierName, \DateTimeImmutable $certifiedOn, User $recordedBy): static
+    public function certify(array $certifiedByItem, int $retentionMinor, string $reference, string $certifierName, \DateTimeImmutable $certifiedOn, User $recordedBy, int $advanceRecoveredMinor = 0): static
     {
         $this->requireStatus('submitted', 'Only a submitted payment application can be certified.');
         $lines = [];
@@ -191,10 +201,14 @@ class PaymentApplication
         if ($certified < 0 || $retentionMinor < 0 || $retentionMinor > $certified) {
             throw new \InvalidArgumentException('The certified value to date cannot be negative.');
         }
+        if ($advanceRecoveredMinor < $this->previousAdvanceRecoveredMinor) {
+            throw new \InvalidArgumentException('Advance recovered to date cannot fall below what was recovered before.');
+        }
+        $this->advanceRecoveredMinor = $advanceRecoveredMinor;
         $this->lines = $lines;
         $this->certifiedMinor = $certified;
         $this->retentionMinor = $retentionMinor;
-        $this->netDueMinor = ($certified - $retentionMinor) - ($this->previousCertifiedMinor - $this->previousRetentionMinor);
+        $this->netDueMinor = ($certified - $retentionMinor - $advanceRecoveredMinor) - ($this->previousCertifiedMinor - $this->previousRetentionMinor - $this->previousAdvanceRecoveredMinor);
         $this->certificateReference = $reference;
         $this->certifierName = $certifierName;
         $this->certifiedOn = $certifiedOn;

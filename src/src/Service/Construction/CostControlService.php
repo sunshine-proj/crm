@@ -27,7 +27,7 @@ final class CostControlService
 {
     public function __construct(
         private readonly ContractService $contracts,
-        private readonly ChangeOrderService $changeOrders,
+        private readonly BudgetAdjustments $adjustments,
         private readonly CostCodeRepository $costCodes,
         private readonly ContractItemRepository $items,
         private readonly ChangeOrderRepository $changeOrderRepository,
@@ -58,7 +58,7 @@ final class CostControlService
         $unallocated = new CostReportRow(null, '—', 'Not allocated to a cost code');
         $rowFor = static fn (?int $id): CostReportRow => $id !== null && isset($rows[$id]) ? $rows[$id] : $unallocated;
 
-        foreach ($this->changeOrders->approvedAdjustments($project) as $costCodeId => $adjustment) {
+        foreach ($this->adjustments->forProject($project) as $costCodeId => $adjustment) {
             $rowFor($costCodeId)->budgetChanges += $adjustment;
         }
 
@@ -136,6 +136,44 @@ final class CostControlService
         );
     }
 
+    /**
+     * Source records behind one cost-report row: approved time per task, approved expenses and subcontracts of the
+     * cost code (null: the unallocated row), in the contract currency. Time is summed per task, never per person.
+     *
+     * @return array<string, mixed>
+     */
+    public function sources(Project $project, ?int $costCodeId): array
+    {
+        $contract = $this->contracts->contractFor($project);
+        $currency = $contract->getCurrency();
+        $known = array_map(static fn ($code): int => (int) $code->getId(), $this->costCodes->findForProject($project));
+        if ($costCodeId !== null && !in_array($costCodeId, $known, true)) {
+            throw ConstructionRefused::notFound('Cost code not found on this project.');
+        }
+        $matches = static fn (?int $id): bool => $costCodeId === null ? ($id === null || !in_array($id, $known, true)) : $id === $costCodeId;
+        $time = [];
+        foreach ($this->timeEntries->approvedCostByTask((int) $project->getId()) as $row) {
+            if ($matches($row['cost_code_id']) && ($row['currency'] === $currency || $row['currency'] === null)) {
+                $time[] = ['task_id' => $row['task_id'], 'task_title' => $row['task_title'] ?? 'No task', 'minutes' => $row['minutes'], 'cost' => $row['currency'] === null ? null : $this->money->format($row['cost'])];
+            }
+        }
+        $expenses = [];
+        foreach ($this->expenses->findFiltered((int) $project->getId(), 'approved') as $expense) {
+            if ($expense->getCurrency() === $currency && $matches($expense->getCostCode()?->getId())) {
+                $expenses[] = ['id' => $expense->getId(), 'expense_date' => $expense->getExpenseDate()->format('Y-m-d'), 'description' => $expense->getDescription(), 'submitter_email' => $expense->getSubmitter()->getUserIdentifier(), 'amount' => $this->money->format($expense->getAmountMinor())];
+            }
+        }
+        $approved = $this->claims->approvedToDateByAgreement($project);
+        $subcontracts = [];
+        foreach ($this->agreements->findForProject($project) as $agreement) {
+            if ($costCodeId !== null && $agreement->getCostCode()->getId() === $costCodeId) {
+                $subcontracts[] = ['id' => $agreement->getId(), 'reference' => $agreement->getReference(), 'title' => $agreement->getTitle(), 'supplier_name' => $agreement->getSupplier()->getName(), 'status' => $agreement->getStatus(), 'value' => $this->money->format($agreement->getValueMinor()), 'approved_to_date' => $this->money->format($approved[(int) $agreement->getId()] ?? 0)];
+            }
+        }
+
+        return ['cost_code_id' => $costCodeId, 'currency' => $currency, 'time_by_task' => $time, 'expenses' => $expenses, 'subcontracts' => $subcontracts];
+    }
+
     /** @return array<string, mixed> */
     public function toArray(CostReport $report): array
     {
@@ -178,7 +216,7 @@ final class CostControlService
                 'margin_warning_percent' => $report->marginWarningPercent,
             ],
             'excluded' => $report->excluded,
-            'basis' => 'Actual cost: approved time at its cost-rate snapshot (charged to the cost code of the entry\'s task), approved expenses and approved subcontractor claims, in the contract currency only. Committed: active subcontract values. Forecast at completion = actual + committed not yet claimed + forecast to complete (default: the rest of the budget). Percent complete = actual / forecast at completion (cost-to-cost); earned revenue = contract value × percent complete; over/under billing = certified to date − earned revenue. Pending change orders are not in the contract value.',
+            'basis' => 'Actual cost: approved time at its cost-rate snapshot (charged to the cost code of the entry\'s task), approved expenses and approved subcontractor claims, in the contract currency only. Budget: original plus approved change orders and approved budget transfers. Committed: active subcontract values. Forecast at completion = actual + committed not yet claimed + forecast to complete (default: the rest of the budget). Percent complete = actual / forecast at completion (cost-to-cost); earned revenue = contract value × percent complete; over/under billing = certified to date − earned revenue. Pending change orders are not in the contract value.',
         ];
     }
 }

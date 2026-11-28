@@ -46,6 +46,18 @@ class ConstructionContract
     #[ORM\Column(type: Types::DATE_IMMUTABLE, nullable: true)]
     private ?\DateTimeImmutable $defectsLiabilityEndDate = null;
 
+    /** Advance payment to the contractor, invoiced once and recovered from certificates. */
+    #[ORM\Column(type: Types::BIGINT, options: ['default' => 0])]
+    private int $advanceMinor = 0;
+
+    /** Share of the cumulative certified value recovered against the advance, in basis points. */
+    #[ORM\Column(options: ['default' => 0])]
+    private int $advanceRecoveryBp = 0;
+
+    #[ORM\ManyToOne(targetEntity: Invoice::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'SET NULL')]
+    private ?Invoice $advanceInvoice = null;
+
     /** Set when the first payment application is submitted. */
     #[ORM\Column(type: Types::DATETIME_IMMUTABLE, nullable: true)]
     private ?\DateTimeImmutable $billingStartedAt = null;
@@ -76,6 +88,49 @@ class ConstructionContract
     public function getBillingStartedAt(): ?\DateTimeImmutable { return $this->billingStartedAt; }
     public function isBillingStarted(): bool { return $this->billingStartedAt !== null; }
     public function getUpdatedAt(): \DateTimeImmutable { return $this->updatedAt; }
+    public function getAdvanceMinor(): int { return $this->advanceMinor; }
+    public function getAdvanceRecoveryBp(): int { return $this->advanceRecoveryBp; }
+    public function getAdvanceInvoice(): ?Invoice { return $this->advanceInvoice; }
+
+    /** Recovery against certificates starts once the advance has been invoiced. */
+    public function isAdvanceInvoiced(): bool { return $this->advanceInvoice !== null; }
+
+    public function setAdvance(int $advanceMinor, int $recoveryBp): static
+    {
+        if ($advanceMinor === $this->advanceMinor && $recoveryBp === $this->advanceRecoveryBp) {
+            return $this;
+        }
+        if ($this->advanceInvoice !== null) {
+            throw new \DomainException('The advance cannot change after it has been invoiced.');
+        }
+        if ($advanceMinor < 0 || $recoveryBp < 0 || $recoveryBp > 10_000 || ($advanceMinor > 0 && $recoveryBp === 0)) {
+            throw new \InvalidArgumentException('An advance needs a recovery percentage between 0.01% and 100%.');
+        }
+        $this->advanceMinor = $advanceMinor;
+        $this->advanceRecoveryBp = $advanceMinor === 0 ? 0 : $recoveryBp;
+        $this->touch();
+
+        return $this;
+    }
+
+    public function markAdvanceInvoiced(Invoice $invoice): static
+    {
+        if ($this->advanceMinor < 1 || $this->advanceInvoice !== null) {
+            throw new \DomainException($this->advanceMinor < 1 ? 'The contract has no advance payment.' : 'The advance has already been invoiced.');
+        }
+        $this->advanceInvoice = $invoice;
+        $this->touch();
+
+        return $this;
+    }
+
+    public function releaseAdvanceInvoice(): static
+    {
+        $this->advanceInvoice = null;
+        $this->touch();
+
+        return $this;
+    }
 
     public function changeCurrency(string $currency): static
     {
