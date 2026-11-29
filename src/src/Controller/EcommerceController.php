@@ -72,7 +72,7 @@ final class EcommerceController extends AbstractController
             $body = $this->body($request);
             $item = $this->productRepository->find($product) ?? throw EcommerceRefused::notFound('Product not found.');
 
-            return $this->presenter->listing($this->channels->list($this->channel($id), $item, $body['price'] ?? null, $body['published'] ?? false), true);
+            return $this->presenter->listing($this->channels->list($this->channel($id), $item, $body['price'] ?? null, $body['published'] ?? false, $body['safety_stock'] ?? 0), true);
         });
     }
 
@@ -140,6 +140,12 @@ final class EcommerceController extends AbstractController
     public function allocate(int $id): JsonResponse
     {
         return $this->respond(fn (): array => $this->presenter->orderDetail($this->orders->allocate($this->order($id), $this->actor())));
+    }
+
+    #[Route('/orders/{id<\d+>}/delivered', name: 'orders_delivered', methods: ['POST'])]
+    public function delivered(int $id, Request $request): JsonResponse
+    {
+        return $this->respond(fn (): array => $this->presenter->orderDetail($this->orders->markDelivered($this->order($id), $this->body($request)['delivered_at'] ?? null, $this->actor())));
     }
 
     #[Route('/orders/{id<\d+>}/cancel', name: 'orders_cancel', methods: ['POST'])]

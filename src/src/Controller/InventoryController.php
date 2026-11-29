@@ -269,6 +269,10 @@ final class InventoryController extends AbstractController
             $movement = $this->entityManager->wrapInTransaction(function () use ($product, $warehouse, $input, $movedAt, $unitCostMinor): StockMovement {
                 $type = $input->quantity_delta > 0 ? 'adjustment_in' : 'adjustment_out';
                 $movement = $this->stockLedger->record($product, $warehouse, $type, $input->quantity_delta, 'adjustment', null, $movedAt, trim($input->reason));
+                if ($input->quantity_delta < 0) {
+                    // A write-off cannot take stock promised to online orders; release or cancel those orders first.
+                    $this->reservations->assertCovered($product, $warehouse, -$input->quantity_delta);
+                }
                 $this->entityManager->flush();
                 if ($this->valuation->isEnabled()) {
                     $this->valuation->recordAdjustment((int) $movement->getId(), $product, $warehouse, $input->quantity_delta, $movedAt, $unitCostMinor, $input->currency);
@@ -337,9 +341,7 @@ final class InventoryController extends AbstractController
                 foreach ($products as [$product, $line]) {
                     $this->stockLedger->record($product, $warehouse, 'sales_shipment', -$line['quantity'], 'sales_shipment', $shipment->getId(), $movedAt, $line['description']);
                     // Re-check under the warehouse lock that record() took: reservations may have changed meanwhile.
-                    if ($this->reservations->availableForDispatch($shipment, $product, $warehouse) < 0) {
-                        throw new \DomainException(sprintf('Stock of %s at %s is reserved for online orders.', $product->getSku(), $warehouse->getCode()));
-                    }
+                    $this->reservations->assertCovered($product, $warehouse, $line['quantity'], $this->reservations->orderOf($shipment));
                     if ($this->valuation->isEnabled()) {
                         $this->entityManager->flush();
                         $this->valuation->recordDispatch((int) $shipment->getId(), $product, $warehouse, $line['quantity'], $movedAt);
@@ -398,7 +400,7 @@ final class InventoryController extends AbstractController
         if ($input->return_type === 'supplier') {
             foreach ($validatedLines['items'] as $line) {
                 $product = $this->productRepository->find($line['product_id']);
-                if ($this->stockLedger->onHand($product, $warehouse) < $line['quantity']) return $this->json(['error' => 'Warehouse stock is insufficient for this supplier return.'], JsonResponse::HTTP_CONFLICT);
+                if ($this->stockLedger->onHand($product, $warehouse) - $this->reservations->reserved($product, $warehouse) < $line['quantity']) return $this->json(['error' => 'Warehouse stock is insufficient for this supplier return (stock reserved for online orders does not count).'], JsonResponse::HTTP_CONFLICT);
             }
         }
 
@@ -412,6 +414,9 @@ final class InventoryController extends AbstractController
                     $delta = $input->return_type === 'customer' ? $line['quantity'] : -$line['quantity'];
                     $type = $input->return_type === 'customer' ? 'customer_return' : 'supplier_return';
                     $this->stockLedger->record($product, $warehouse, $type, $delta, 'inventory_return', $return->getId(), $returnedAt, $line['description']);
+                    if ($delta < 0) {
+                        $this->reservations->assertCovered($product, $warehouse, -$delta);
+                    }
                     if ($this->valuation->isEnabled()) {
                         $this->entityManager->flush();
                         if ($input->return_type === 'customer') {

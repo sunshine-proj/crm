@@ -9,7 +9,8 @@ use Doctrine\ORM\Mapping as ORM;
 /**
  * An order from a sales channel. It is imported once per external order id and runs as an ordinary sales order
  * (shipments, dispatch, invoice), so the online fields live here: who ordered, where it goes, the lines as charged,
- * and payment. Fulfilment is the sales order's status; cancellation is possible until something has shipped.
+ * and payment. Fulfilment is the sales order's status; cancellation is possible until something has shipped, and
+ * delivery is confirmed once everything has shipped.
  */
 #[ORM\Entity(repositoryClass: OnlineOrderRepository::class)]
 #[ORM\Table(name: 'online_order')]
@@ -67,6 +68,9 @@ class OnlineOrder
     #[ORM\Column(length: 500, nullable: true)]
     private ?string $cancelReason = null;
 
+    #[ORM\Column(nullable: true)]
+    private ?\DateTimeImmutable $deliveredAt = null;
+
     #[ORM\Column]
     private \DateTimeImmutable $placedAt;
 
@@ -114,6 +118,7 @@ class OnlineOrder
     public function getPaidAt(): ?\DateTimeImmutable { return $this->paidAt; }
     public function getStatus(): string { return $this->status; }
     public function getCancelReason(): ?string { return $this->cancelReason; }
+    public function getDeliveredAt(): ?\DateTimeImmutable { return $this->deliveredAt; }
     public function getPlacedAt(): \DateTimeImmutable { return $this->placedAt; }
     public function getCreatedAt(): \DateTimeImmutable { return $this->createdAt; }
     public function isCancelled(): bool { return $this->status === 'cancelled'; }
@@ -133,6 +138,25 @@ class OnlineOrder
         $this->paymentStatus = 'paid';
         $this->paymentReference = $reference;
         $this->paidAt = $paidAt;
+
+        return $this;
+    }
+
+    public function markDelivered(\DateTimeImmutable $deliveredAt): static
+    {
+        if ($this->isCancelled()) {
+            throw new \DomainException('A cancelled order is not delivered.');
+        }
+        if ($this->deliveredAt !== null) {
+            throw new \DomainException('Delivery of this order is already confirmed.');
+        }
+        if (!in_array($this->salesOrder->getStatus(), ['shipped', 'invoiced'], true)) {
+            throw new \DomainException('Confirm delivery once the whole order has shipped.');
+        }
+        if ($deliveredAt < $this->placedAt) {
+            throw new \InvalidArgumentException('The delivery time lies before the order was placed.');
+        }
+        $this->deliveredAt = $deliveredAt;
 
         return $this;
     }

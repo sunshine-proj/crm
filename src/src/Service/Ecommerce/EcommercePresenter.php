@@ -8,6 +8,7 @@ use App\Entity\OnlineOrderEvent;
 use App\Entity\SalesChannel;
 use App\Repository\OnlineOrderEventRepository;
 use App\Service\InvoiceMoney;
+use App\Service\Module\ModuleGate;
 
 /** JSON shapes of the e-commerce API; amounts are decimal strings. */
 final class EcommercePresenter
@@ -16,6 +17,7 @@ final class EcommercePresenter
         private readonly InvoiceMoney $money,
         private readonly StockReservations $reservations,
         private readonly OnlineOrderEventRepository $events,
+        private readonly ModuleGate $modules,
     ) {
     }
 
@@ -36,11 +38,12 @@ final class EcommercePresenter
         $product = $listing->getProduct();
         $data = [
             'channel_id' => $listing->getChannel()->getId(), 'product_id' => $product->getId(), 'sku' => $product->getSku(), 'name' => $product->getName(),
-            'price' => $this->money->formatMinor($listing->getPriceMinor()), 'published' => $listing->isPublished(), 'product_active' => $product->isActive(),
+            'price' => $this->money->formatMinor($listing->getPriceMinor()), 'published' => $listing->isPublished(), 'safety_stock' => $listing->getSafetyStock(), 'product_active' => $product->isActive(),
             'updated_at' => $listing->getUpdatedAt()->format(\DateTimeInterface::ATOM),
         ];
         if ($withStock) {
-            $data['sellable'] = max(0, $this->reservations->sellable($product, $listing->getChannel()->getWarehouse()));
+            // What the channel is told it can sell: free stock less the safety stock kept back for this channel.
+            $data['sellable'] = max(0, $this->reservations->sellable($product, $listing->getChannel()->getWarehouse()) - $listing->getSafetyStock());
         }
 
         return $data;
@@ -69,6 +72,10 @@ final class EcommercePresenter
             'paid_at' => $order->getPaidAt()?->format(\DateTimeInterface::ATOM),
             'fulfilment' => $salesOrder->getStatus(),
             'waiting_for_stock' => $outstanding !== [],
+            // Unpaid, and its stock is held back until payment (by setting, or because its reservation expired).
+            'stock_on_payment' => $outstanding !== [] && !$order->isCancelled() && $order->getPaymentStatus() === 'pending'
+                && ($this->modules->setting('ecommerce', 'reserve_on_payment') === true || $this->reservations->hasExpired($order)),
+            'delivered_at' => $order->getDeliveredAt()?->format(\DateTimeInterface::ATOM),
             'cancel_reason' => $order->getCancelReason(),
             'placed_at' => $order->getPlacedAt()->format(\DateTimeInterface::ATOM),
         ];

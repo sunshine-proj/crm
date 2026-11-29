@@ -5,6 +5,7 @@ namespace App\Service\Inventory;
 use App\Entity\Product;
 use App\Entity\StockMovement;
 use App\Entity\Warehouse;
+use App\Service\Ecommerce\StockReservations;
 use App\Service\InventoryValuationService;
 use App\Service\StockLedger;
 use Doctrine\ORM\EntityManagerInterface;
@@ -12,12 +13,14 @@ use Doctrine\ORM\EntityManagerInterface;
 /**
  * Moves stock between two warehouses (for example from the yard to a construction site store) in one transaction:
  * an outbound and an inbound movement, and, when valuation is on, the stock's value at the source average cost.
+ * Stock reserved for online orders at the source stays there.
  */
 final class StockTransfer
 {
     public function __construct(
         private readonly StockLedger $stock,
         private readonly InventoryValuationService $valuation,
+        private readonly StockReservations $reservations,
         private readonly EntityManagerInterface $entityManager,
     ) {
     }
@@ -38,6 +41,7 @@ final class StockTransfer
 
         return $this->entityManager->wrapInTransaction(function () use ($product, $from, $to, $quantity, $date, $memo): array {
             $out = $this->stock->record($product, $from, 'transfer_out', -$quantity, 'transfer', null, $date, $memo);
+            $this->reservations->assertCovered($product, $from, $quantity);
             $in = $this->stock->record($product, $to, 'transfer_in', $quantity, 'transfer', null, $date, $memo);
             $this->entityManager->flush();
             $this->valuation->recordTransfer((int) $out->getId(), (int) $in->getId(), $product, $from, $to, $quantity, $date);

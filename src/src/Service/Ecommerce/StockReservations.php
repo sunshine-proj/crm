@@ -49,12 +49,13 @@ final class StockReservations
     }
 
     /**
-     * Reserves what the open order still needs in its channel's warehouse, as far as stock allows. Must run inside a
-     * transaction.
+     * Reserves what the open order still needs in its channel's warehouse, as far as stock allows. With $hold false it
+     * only works out what could be reserved and what is short, under the same lock, without holding anything. Must run
+     * inside a transaction.
      *
      * @return array{reserved: array<int, int>, short: array<int, int>} quantities by product id
      */
-    public function reserve(OnlineOrder $order): array
+    public function reserve(OnlineOrder $order, bool $hold = true): array
     {
         $warehouse = $order->getChannel()->getWarehouse();
         $this->entityManager->lock($warehouse, LockMode::PESSIMISTIC_WRITE);
@@ -67,7 +68,9 @@ final class StockReservations
             $free = max(0, $this->stock->onHand($product, $warehouse) - $this->reservations->reservedQuantity($productId, (int) $warehouse->getId()));
             $take = min($needed, $free);
             if ($take > 0) {
-                $this->entityManager->persist(new StockReservation($order, $product, $warehouse, $take));
+                if ($hold) {
+                    $this->entityManager->persist(new StockReservation($order, $product, $warehouse, $take));
+                }
                 $result['reserved'][$productId] = $take;
             }
             if ($needed > $take) {
@@ -86,18 +89,73 @@ final class StockReservations
         }
     }
 
+    /**
+     * Lets unpaid orders' reservations made before $before lapse, so the stock is sellable again. Each is checked
+     * again under the order lock (payment takes it) and the warehouse lock (dispatch takes it), in the order payment
+     * takes them. Must run inside a transaction.
+     *
+     * @return array<int, array{order: OnlineOrder, reservations: list<StockReservation>}> by order id
+     */
+    public function expireUnpaid(\DateTimeImmutable $before): array
+    {
+        $expired = [];
+        foreach ($this->reservations->findUnpaidHeldBefore($before) as $reservation) {
+            $order = $reservation->getOrder();
+            $this->entityManager->lock($order, LockMode::PESSIMISTIC_WRITE);
+            $this->entityManager->lock($reservation->getWarehouse(), LockMode::PESSIMISTIC_WRITE);
+            $this->entityManager->refresh($order);
+            $this->entityManager->refresh($reservation);
+            if (!$reservation->isActive() || $order->isCancelled() || $order->getPaymentStatus() !== 'pending') {
+                continue;
+            }
+            $reservation->expire();
+            $expired[(int) $order->getId()]['order'] = $order;
+            $expired[(int) $order->getId()]['reservations'][] = $reservation;
+        }
+
+        return $expired;
+    }
+
+    /** Whether some of the order's stock was let go because it stayed unpaid. */
+    public function hasExpired(OnlineOrder $order): bool
+    {
+        return $this->reservations->count(['order' => $order, 'status' => 'expired']) > 0;
+    }
+
     /** Stock a dispatch of this shipment may use: on hand minus what is reserved for other orders. */
     public function availableForDispatch(Shipment $shipment, Product $product, Warehouse $warehouse): int
     {
-        $order = $this->orders->findOneBy(['salesOrder' => $shipment->getSalesOrder()]);
+        return $this->stock->onHand($product, $warehouse) - $this->reserved($product, $warehouse, $this->orderOf($shipment));
+    }
 
-        return $this->stock->onHand($product, $warehouse) - $this->reserved($product, $warehouse, $order);
+    /**
+     * Refuses a stock movement of $taken units that left less on hand than is reserved for online orders (other than
+     * $for's own).
+     * Call it after recording an outbound movement, inside its transaction: the movement took the warehouse lock that
+     * reserving takes too, and the flush makes the movement count.
+     */
+    public function assertCovered(Product $product, Warehouse $warehouse, int $taken, ?OnlineOrder $for = null): void
+    {
+        $reserved = $this->reserved($product, $warehouse, $for);
+        if ($reserved === 0) {
+            return;
+        }
+        $this->entityManager->flush();
+        $onHand = $this->stock->onHand($product, $warehouse);
+        if ($onHand < $reserved) {
+            throw new \DomainException(sprintf('%d of %s at %s are reserved for online orders; only %d can be taken.', $reserved, $product->getSku(), $warehouse->getCode(), max(0, $onHand + $taken - $reserved)));
+        }
+    }
+
+    public function orderOf(Shipment $shipment): ?OnlineOrder
+    {
+        return $this->orders->findOneBy(['salesOrder' => $shipment->getSalesOrder()]);
     }
 
     /** Uses up the order's reservations for a dispatched shipment, from the dispatch warehouse first. */
     public function consume(Shipment $shipment, Warehouse $warehouse): ?OnlineOrder
     {
-        $order = $this->orders->findOneBy(['salesOrder' => $shipment->getSalesOrder()]);
+        $order = $this->orderOf($shipment);
         if ($order === null) {
             return null;
         }

@@ -12,15 +12,19 @@ use App\Repository\ChannelListingRepository;
 use App\Repository\OnlineOrderRepository;
 use App\Repository\ProductRepository;
 use App\Service\InvoiceMoney;
+use App\Service\Module\ModuleGate;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Doctrine\DBAL\LockMode;
 use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\DependencyInjection\Attribute\Autowire;
 
 /**
- * Online orders: import from a channel (once per external order id), payment, stock allocation and cancellation.
- * An imported order becomes an ordinary sales order billed to the channel's client account, so shipping, dispatch
- * and invoicing use the existing sales and inventory flows. Every step is written to the order's timeline.
+ * Online orders: import from a channel (once per external order id), payment, stock allocation, cancellation,
+ * delivery and the expiry of unpaid orders' reservations. An imported order becomes an ordinary sales order billed to
+ * the channel's client account, so shipping, dispatch and invoicing use the existing sales and inventory flows. A
+ * channel without backorders refuses an order its warehouse cannot cover. Stock is reserved on import, or on payment
+ * when the module's `reserve_on_payment` setting is on. Every step is written to the order's timeline.
  */
 final class OnlineOrderService
 {
@@ -34,6 +38,7 @@ final class OnlineOrderService
         private readonly ProductRepository $products,
         private readonly StockReservations $reservations,
         private readonly InvoiceMoney $money,
+        private readonly ModuleGate $modules,
         private readonly EntityManagerInterface $entityManager,
         #[Autowire(service: 'monolog.logger.audit')] private readonly LoggerInterface $auditLogger,
     ) {
@@ -68,9 +73,10 @@ final class OnlineOrderService
                 $this->entityManager->flush();
                 $salesOrder->setDocumentNumber(sprintf('SO-%s-%06d', (new \DateTimeImmutable())->format('Y'), $salesOrder->getId()));
                 $this->event($order, 'imported', sprintf('Order %s imported from %s: %d line(s), %s %s.', $externalId, $channel->getName(), count($items), $this->money->formatMinor($total), $channel->getCurrency()), $actor);
-                $this->allocateInside($order, $actor);
+                $hold = $payment !== null || !$this->reservesOnPayment();
+                $this->allocateInside($order, $actor, $hold, !$channel->allowsBackorders());
                 if ($payment !== null) {
-                    $this->payInside($order, $payment['reference'] ?? null, $payment['paid_at'] ?? null, $actor);
+                    $this->payInside($order, $payment['reference'] ?? null, $payment['paid_at'] ?? null, $actor, false);
                 }
                 $this->entityManager->flush();
 
@@ -84,14 +90,61 @@ final class OnlineOrderService
         return ['order' => $order, 'created' => true];
     }
 
+    /** Records the payment and reserves what the order still needs (stock held back until payment, or let go). */
     public function markPaid(OnlineOrder $order, mixed $reference, mixed $paidAt, string $actor): OnlineOrder
     {
         $this->entityManager->wrapInTransaction(function () use ($order, $reference, $paidAt, $actor): void {
-            $this->payInside($order, $reference, $paidAt, $actor);
+            $this->lockOrder($order);
+            $this->payInside($order, $reference, $paidAt, $actor, true);
             $this->entityManager->flush();
         });
 
         return $order;
+    }
+
+    public function markDelivered(OnlineOrder $order, mixed $deliveredAt, string $actor): OnlineOrder
+    {
+        $this->entityManager->wrapInTransaction(function () use ($order, $deliveredAt, $actor): void {
+            $this->lockOrder($order);
+            $moment = $deliveredAt === null || $deliveredAt === '' ? new \DateTimeImmutable() : $this->moment($deliveredAt);
+            EcommerceRefused::guard(static fn (): OnlineOrder => $order->markDelivered($moment));
+            $this->event($order, 'delivered', 'Delivered on '.$moment->format('Y-m-d H:i').'.', $actor);
+            $this->entityManager->flush();
+        });
+
+        return $order;
+    }
+
+    /**
+     * Lets the reservations of orders still unpaid after the module's `unpaid_reservation_hours` lapse, so their stock
+     * can be sold again; paying such an order reserves again. Safe to run repeatedly.
+     *
+     * @return int orders whose stock was let go
+     */
+    public function expireUnpaidReservations(\DateTimeImmutable $now, string $actor = 'scheduled job'): int
+    {
+        if (!$this->modules->isEnabled('ecommerce')) {
+            return 0;
+        }
+        $hours = (int) $this->modules->setting('ecommerce', 'unpaid_reservation_hours');
+        if ($hours < 1) {
+            return 0;
+        }
+
+        return $this->entityManager->wrapInTransaction(function () use ($now, $hours, $actor): int {
+            $count = 0;
+            foreach ($this->reservations->expireUnpaid($now->modify(sprintf('-%d hours', $hours))) as ['order' => $order, 'reservations' => $lapsed]) {
+                $quantities = [];
+                foreach ($lapsed as $reservation) {
+                    $quantities[(int) $reservation->getProduct()->getId()] = ($quantities[(int) $reservation->getProduct()->getId()] ?? 0) + $reservation->getQuantity();
+                }
+                $this->event($order, 'reservation_expired', sprintf('Unpaid after %d hours: released %s. Stock is reserved again when the order is paid.', $hours, $this->describe($quantities)), $actor);
+                ++$count;
+            }
+            $this->entityManager->flush();
+
+            return $count;
+        });
     }
 
     /** Reserves stock that has arrived since the order was imported. */
@@ -126,33 +179,61 @@ final class OnlineOrderService
         $this->entityManager->persist(new OnlineOrderEvent($order, $type, $message, $actor));
     }
 
-    private function allocateInside(OnlineOrder $order, string $actor): void
+    /**
+     * Reserves what the order still needs. With $hold false (stock reserved on payment) it only records what is in
+     * stock now. With $refuseShort (a channel without backorders) a shortfall refuses the order, which rolls back.
+     */
+    private function allocateInside(OnlineOrder $order, string $actor, bool $hold = true, bool $refuseShort = false): void
     {
-        $result = $this->reservations->reserve($order);
-        $describe = function (array $quantities): string {
-            $parts = [];
-            foreach ($quantities as $productId => $quantity) {
-                $parts[] = sprintf('%d × %s', $quantity, $this->products->find($productId)?->getSku() ?? '#'.$productId);
-            }
-
-            return implode(', ', $parts);
-        };
-        if ($result['reserved'] !== []) {
-            $this->event($order, 'reserved', sprintf('Reserved in %s: %s.', $order->getChannel()->getWarehouse()->getCode(), $describe($result['reserved'])), $actor);
+        $result = $this->reservations->reserve($order, $hold);
+        $warehouse = $order->getChannel()->getWarehouse()->getCode();
+        if ($refuseShort && $result['short'] !== []) {
+            throw new EcommerceRefused(sprintf('%s does not accept backorders, and %s is short of %s. The order was not imported.', $order->getChannel()->getName(), $warehouse, $this->describe($result['short'])));
+        }
+        if (!$hold) {
+            $this->event($order, 'awaiting_payment', sprintf('Stock is reserved when the order is paid%s.', $result['reserved'] === [] ? '' : sprintf(' (in stock in %s now: %s)', $warehouse, $this->describe($result['reserved']))), $actor);
+        } elseif ($result['reserved'] !== []) {
+            $this->event($order, 'reserved', sprintf('Reserved in %s: %s.', $warehouse, $this->describe($result['reserved'])), $actor);
         }
         if ($result['short'] !== []) {
-            $this->event($order, 'stock_short', sprintf('Waiting for stock: %s.%s', $describe($result['short']), $order->getChannel()->allowsBackorders() ? ' The channel accepts backorders.' : ''), $actor);
+            $this->event($order, 'stock_short', sprintf('Waiting for stock: %s.%s', $this->describe($result['short']), $order->getChannel()->allowsBackorders() ? ' The channel accepts backorders.' : ''), $actor);
         }
-        if ($result['reserved'] === [] && $result['short'] === []) {
+        if ($hold && $result['reserved'] === [] && $result['short'] === []) {
             $this->event($order, 'reserved', 'Nothing left to reserve.', $actor);
         }
     }
 
-    private function payInside(OnlineOrder $order, mixed $reference, mixed $paidAt, string $actor): void
+    private function payInside(OnlineOrder $order, mixed $reference, mixed $paidAt, string $actor, bool $allocate): void
     {
         $moment = $paidAt === null || $paidAt === '' ? new \DateTimeImmutable() : $this->moment($paidAt);
         EcommerceRefused::guard(static fn (): OnlineOrder => $order->markPaid(is_string($reference) ? $reference : '', $moment));
         $this->event($order, 'paid', sprintf('Paid %s %s (reference %s).', $this->money->formatMinor($order->getTotalMinor()), $order->getCurrency(), $order->getPaymentReference()), $actor);
+        if ($allocate && $this->reservations->outstanding($order) !== []) {
+            $this->allocateInside($order, $actor);
+        }
+    }
+
+    private function reservesOnPayment(): bool
+    {
+        return $this->modules->setting('ecommerce', 'reserve_on_payment') === true;
+    }
+
+    /** Serializes payment, delivery and expiry of one order. */
+    private function lockOrder(OnlineOrder $order): void
+    {
+        $this->entityManager->lock($order, LockMode::PESSIMISTIC_WRITE);
+        $this->entityManager->refresh($order);
+    }
+
+    /** @param array<int, int> $quantities by product id */
+    private function describe(array $quantities): string
+    {
+        $parts = [];
+        foreach ($quantities as $productId => $quantity) {
+            $parts[] = sprintf('%d × %s', $quantity, $this->products->find($productId)?->getSku() ?? '#'.$productId);
+        }
+
+        return implode(', ', $parts);
     }
 
     /**

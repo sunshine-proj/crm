@@ -238,7 +238,7 @@ final class ApiAccessPolicyTest extends TestCase
     /** Online orders: ROLE_CUSTOMER_SERVICE (e-commerce managers and administrators inherit it). */
     private const CUSTOMER_SERVICE_ROUTES = [
         'api_ecommerce_channels_list', 'api_ecommerce_listings_list', 'api_ecommerce_availability', 'api_ecommerce_orders_import',
-        'api_ecommerce_orders_list', 'api_ecommerce_orders_show', 'api_ecommerce_orders_payment', 'api_ecommerce_orders_allocate', 'api_ecommerce_orders_cancel',
+        'api_ecommerce_orders_list', 'api_ecommerce_orders_show', 'api_ecommerce_orders_payment', 'api_ecommerce_orders_allocate', 'api_ecommerce_orders_cancel', 'api_ecommerce_orders_delivered',
     ];
 
     /** Sales channels and channel prices: ROLE_ECOMMERCE_MANAGER. */

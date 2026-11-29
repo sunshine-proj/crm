@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { apiRequest, errorText } from "../lib/api";
 import { parseAmount } from "../lib/construction";
-import { channelKindLabels, fulfilmentLabels, importLines, orderState, type Channel, type ChannelKind, type ImportRow, type Listing, type OnlineOrder, type OrderDetail } from "../lib/ecommerce";
+import { channelKindLabels, fulfilmentLabels, importLines, orderState, parseSafetyStock, type Channel, type ChannelKind, type ImportRow, type Listing, type OnlineOrder, type OrderDetail } from "../lib/ecommerce";
 import { term } from "../lib/modules";
 import { isEcommerceManagerToken } from "../lib/session";
 
@@ -25,6 +25,7 @@ const isSaving = ref(false);
 
 const payment = reactive({ reference: "" });
 const cancelReason = ref("");
+const deliveredOn = ref("");
 const blankImport = () => ({ channel_id: "", external_order_id: "", customer_name: "", customer_email: "", shipping_address: "", paid_reference: "", rows: [{ sku: "", quantity: "1", unit_price: "" }] as ImportRow[] });
 const manual = reactive(blankImport());
 const showImport = ref(false);
@@ -37,7 +38,7 @@ const channelForm = reactive(blankChannel());
 const editingChannel = ref<number | null>(null);
 const listingChannel = ref<Channel | null>(null);
 const listings = ref<Listing[]>([]);
-const prices = reactive<Record<number, { price: string; published: boolean }>>({});
+const prices = reactive<Record<number, { price: string; published: boolean; safety: string }>>({});
 
 const activeChannels = computed(() => channels.value.filter((channel) => channel.active));
 
@@ -77,6 +78,7 @@ async function openOrder(id: number) {
     detail.value = await apiRequest<OrderDetail>(`/ecommerce/orders/${id}`);
     payment.reference = "";
     cancelReason.value = "";
+    deliveredOn.value = "";
   } catch (error) {
     errorMessage.value = errorText(error, "Unable to load the order.");
   }
@@ -93,6 +95,18 @@ function markPaid(order: OrderDetail) {
 
 function allocate(order: OrderDetail) {
   return run(async () => afterOrderChange(await apiRequest<OrderDetail>(`/ecommerce/orders/${order.id}/allocate`, { method: "POST", body: "{}" })), "Available stock reserved.");
+}
+
+function confirmDelivery(order: OrderDetail) {
+  // A blank date means now; a date alone means midday that day in the browser's time zone.
+  const body = deliveredOn.value ? { delivered_at: `${deliveredOn.value}T12:00:00${offset(new Date(`${deliveredOn.value}T12:00:00`))}` } : {};
+  return run(async () => afterOrderChange(await apiRequest<OrderDetail>(`/ecommerce/orders/${order.id}/delivered`, { method: "POST", body: JSON.stringify(body) })), `Delivery of order ${order.external_order_id} confirmed.`);
+}
+
+function offset(date: Date): string {
+  const minutes = -date.getTimezoneOffset();
+  const hours = String(Math.floor(Math.abs(minutes) / 60)).padStart(2, "0");
+  return `${minutes < 0 ? "-" : "+"}${hours}:${String(Math.abs(minutes) % 60).padStart(2, "0")}`;
 }
 
 function cancel(order: OrderDetail) {
@@ -157,7 +171,7 @@ async function openListings(channel: Channel) {
     listings.value = await apiRequest<Listing[]>(`/ecommerce/channels/${channel.id}/listings`);
     for (const product of products.value) {
       const listing = listings.value.find((item) => item.product_id === product.id);
-      prices[product.id] = { price: listing?.price ?? "", published: listing?.published ?? false };
+      prices[product.id] = { price: listing?.price ?? "", published: listing?.published ?? false, safety: listing && listing.safety_stock > 0 ? String(listing.safety_stock) : "" };
     }
   } catch (error) {
     errorMessage.value = errorText(error, "Unable to load the channel prices.");
@@ -172,8 +186,13 @@ function saveListing(productId: number) {
     errorMessage.value = "Prices are non-negative amounts with at most two decimals.";
     return;
   }
+  const safetyStock = parseSafetyStock(entry.safety);
+  if (safetyStock === null) {
+    errorMessage.value = "Safety stock is a whole number from 0 to 1000000.";
+    return;
+  }
   return run(async () => {
-    await apiRequest(`/ecommerce/channels/${channel.id}/listings/${productId}`, { method: "PUT", body: JSON.stringify({ price: entry.price.trim(), published: entry.published }) });
+    await apiRequest(`/ecommerce/channels/${channel.id}/listings/${productId}`, { method: "PUT", body: JSON.stringify({ price: entry.price.trim(), published: entry.published, safety_stock: safetyStock }) });
     await openListings(channel);
   }, "Price saved.");
 }
@@ -251,7 +270,8 @@ onMounted(() => {
 
       <section v-if="detail" class="construction-section" aria-labelledby="order-heading">
         <h2 id="order-heading">Order {{ detail.external_order_id }} <span class="muted">· {{ detail.order_number }} · {{ detail.channel.name }}</span></h2>
-        <p><span class="order-state" :class="`tone-${orderState(detail).tone}`">{{ orderState(detail).label }}</span> · {{ fulfilmentLabels[detail.fulfilment] }} · {{ detail.payment_status === "paid" ? `Paid (${detail.payment_reference})` : "Awaiting payment" }}</p>
+        <p><span class="order-state" :class="`tone-${orderState(detail).tone}`">{{ orderState(detail).label }}</span> · {{ fulfilmentLabels[detail.fulfilment] }} · {{ detail.payment_status === "paid" ? `Paid (${detail.payment_reference})` : "Awaiting payment" }}<template v-if="detail.delivered_at"> · Delivered {{ detail.delivered_at.slice(0, 10) }}</template></p>
+        <p v-if="detail.stock_on_payment" class="muted">Stock for this order is reserved when it is paid. Until then the quantities below count as waiting.</p>
         <p class="dms-prewrap">{{ detail.customer_name }} · {{ detail.customer_email }}<br />{{ detail.shipping_address }}</p>
         <div class="finance-table-wrap">
           <table class="finance-table">
@@ -275,6 +295,10 @@ onMounted(() => {
           <div class="construction-actions">
             <button v-if="detail.waiting_for_stock" class="edit-button" type="button" :disabled="isSaving" @click="allocate(detail)">Reserve arrived stock</button>
           </div>
+          <form v-if="(detail.fulfilment === 'shipped' || detail.fulfilment === 'invoiced') && !detail.delivered_at" class="finance-inline-form construction-form" @submit.prevent="confirmDelivery(detail)">
+            <div><label for="delivered-on">Delivered on (blank: now)</label><input id="delivered-on" v-model="deliveredOn" type="date" /></div>
+            <button class="edit-button" type="submit" :disabled="isSaving">Confirm delivery</button>
+          </form>
           <form v-if="detail.fulfilment === 'open'" class="finance-inline-form construction-form" @submit.prevent="cancel(detail)">
             <div class="construction-wide"><label for="cancel-reason">Reason for cancelling</label><input id="cancel-reason" v-model="cancelReason" required maxlength="500" /></div>
             <button class="edit-button danger-button" type="submit" :disabled="isSaving">Cancel order</button>
@@ -323,14 +347,16 @@ onMounted(() => {
 
       <section v-if="listingChannel" class="construction-section" aria-labelledby="listings-heading">
         <h2 id="listings-heading">Prices on {{ listingChannel.name }} <span class="muted">· {{ listingChannel.currency }}, net</span></h2>
+        <p class="muted">"Offered" is what the channel is told it can sell: stock in the warehouse that is not reserved for orders, less the safety stock. Orders that are already placed may still use the safety stock.{{ listingChannel.allow_backorders ? "" : " This channel does not accept backorders, so an order its stock cannot cover is refused." }}</p>
         <div class="finance-table-wrap">
           <table class="finance-table">
-            <thead><tr><th scope="col">Product</th><th scope="col">Price</th><th scope="col">Published</th><th scope="col">Sellable in {{ listingChannel.warehouse_code }}</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
+            <thead><tr><th scope="col">Product</th><th scope="col">Price</th><th scope="col">Published</th><th scope="col">Safety stock</th><th scope="col">Offered from {{ listingChannel.warehouse_code }}</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead>
             <tbody>
               <tr v-for="product in products" :key="product.id">
                 <th scope="row">{{ product.sku }} <span class="muted">{{ product.name }}{{ product.active ? "" : " · inactive" }}</span></th>
                 <td><label class="sr-only" :for="`price-${product.id}`">Price of {{ product.sku }}</label><input v-if="prices[product.id]" :id="`price-${product.id}`" v-model="prices[product.id].price" inputmode="decimal" size="8" placeholder="Not listed" /></td>
                 <td><label class="construction-check"><input v-if="prices[product.id]" v-model="prices[product.id].published" type="checkbox" :disabled="!product.active" /><span class="sr-only">Publish {{ product.sku }}</span></label></td>
+                <td><label class="sr-only" :for="`safety-${product.id}`">Safety stock of {{ product.sku }}</label><input v-if="prices[product.id]" :id="`safety-${product.id}`" v-model="prices[product.id].safety" inputmode="numeric" size="5" placeholder="0" /></td>
                 <td>{{ listingFor(product.id)?.sellable ?? "—" }}</td>
                 <td><button class="edit-button" type="button" :disabled="isSaving || !prices[product.id]?.price" @click="saveListing(product.id)">Save</button></td>
               </tr>

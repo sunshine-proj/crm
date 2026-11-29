@@ -31,4 +31,22 @@ class StockReservationRepository extends ServiceEntityRepository
 
         return (int) $query->getQuery()->getSingleScalarResult();
     }
+
+    /** @return list<StockReservation> active reservations made before $before for open orders that are still unpaid */
+    public function findUnpaidHeldBefore(\DateTimeImmutable $before): array
+    {
+        return $this->createQueryBuilder('reservation')
+            ->join('reservation.order', 'online')
+            ->andWhere('reservation.status = :active')
+            ->andWhere('reservation.createdAt < :before')
+            ->andWhere('online.status = :open')
+            ->andWhere('online.paymentStatus = :pending')
+            ->setParameter('active', 'active')
+            ->setParameter('before', $before)
+            ->setParameter('open', 'open')
+            ->setParameter('pending', 'pending')
+            ->orderBy('reservation.id', 'ASC')
+            ->getQuery()
+            ->getResult();
+    }
 }

@@ -3,6 +3,7 @@
 namespace App\Command;
 
 use App\Service\Dms\AcknowledgementAudience;
+use App\Service\Ecommerce\OnlineOrderService;
 use App\Service\ReminderGenerator;
 use App\Service\Module\ModuleGate;
 use App\Service\Time\MissingTimeReminder;
@@ -12,10 +13,10 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 
-#[AsCommand(name: 'app:reminders:run', description: 'Add people who joined targeted units to open acknowledgement requests, then create due-soon, overdue and escalation notifications for tasks, projects, approvals and acknowledgements, and missing-time reminders for the previous working day (safe to run repeatedly).')]
+#[AsCommand(name: 'app:reminders:run', description: 'Add people who joined targeted units to open acknowledgement requests, then create due-soon, overdue and escalation notifications for tasks, projects, approvals and acknowledgements, and missing-time reminders for the previous working day; release stock held for online orders left unpaid too long (safe to run repeatedly).')]
 final class RunRemindersCommand extends Command
 {
-    public function __construct(private readonly ReminderGenerator $generator, private readonly AcknowledgementAudience $audience, private readonly MissingTimeReminder $missingTime, private readonly ModuleGate $modules)
+    public function __construct(private readonly ReminderGenerator $generator, private readonly AcknowledgementAudience $audience, private readonly MissingTimeReminder $missingTime, private readonly ModuleGate $modules, private readonly OnlineOrderService $onlineOrders)
     {
         parent::__construct();
     }
@@ -28,6 +29,10 @@ final class RunRemindersCommand extends Command
         $joined = $this->modules->isEnabled('document_management') ? $this->audience->addJoiners($now) : 0;
         if ($joined > 0) {
             $io->note(sprintf('Added %d person(s) who joined a targeted unit or position to open acknowledgement requests.', $joined));
+        }
+        $lapsed = $this->onlineOrders->expireUnpaidReservations($now);
+        if ($lapsed > 0) {
+            $io->note(sprintf('Released the reserved stock of %d unpaid online order(s).', $lapsed));
         }
         $result = $this->generator->run($now);
         $missing = $this->missingTime->run($now);

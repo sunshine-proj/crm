@@ -53,18 +53,22 @@ final class ChannelService
         return $channel;
     }
 
-    public function list(SalesChannel $channel, Product $product, mixed $price, mixed $published): ChannelListing
+    public function list(SalesChannel $channel, Product $product, mixed $price, mixed $published, mixed $safetyStock = 0): ChannelListing
     {
         $minor = is_string($price) ? $this->money->parseMinor($price) : null;
         if ($minor === null) {
             throw EcommerceRefused::invalid('Price must be a non-negative amount with at most two decimals.');
         }
+        $safetyStock ??= 0;
+        if (!is_int($safetyStock)) {
+            throw EcommerceRefused::invalid(sprintf('Safety stock is a whole number from 0 to %d.', ChannelListing::MAX_SAFETY_STOCK));
+        }
         $listing = $this->listings->findOneBy(['channel' => $channel, 'product' => $product]);
         if ($listing === null) {
-            $listing = EcommerceRefused::guard(static fn (): ChannelListing => new ChannelListing($channel, $product, $minor, $published === true));
+            $listing = EcommerceRefused::guard(static fn (): ChannelListing => new ChannelListing($channel, $product, $minor, $published === true, $safetyStock));
             $this->entityManager->persist($listing);
         } else {
-            EcommerceRefused::guard(static fn (): ChannelListing => $listing->offer($minor, $published === true));
+            EcommerceRefused::guard(static fn (): ChannelListing => $listing->offer($minor, $published === true, $safetyStock));
         }
         $this->entityManager->flush();
 

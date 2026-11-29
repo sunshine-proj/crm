@@ -4,13 +4,13 @@ import { parseAmount } from "./construction";
 
 export type ChannelKind = "own_webshop" | "platform" | "marketplace";
 export type Channel = { id: number; code: string; name: string; kind: ChannelKind; currency: string; client_id: number; client_title: string; warehouse_id: number; warehouse_code: string; allow_backorders: boolean; active: boolean };
-export type Listing = { channel_id: number; product_id: number; sku: string; name: string; price: string; published: boolean; product_active: boolean; sellable: number; updated_at: string };
+export type Listing = { channel_id: number; product_id: number; sku: string; name: string; price: string; published: boolean; safety_stock: number; product_active: boolean; sellable: number; updated_at: string };
 export type Fulfilment = "open" | "partially_shipped" | "shipped" | "invoiced" | "cancelled";
 export type OnlineOrder = {
   id: number; channel: { id: number; code: string; name: string }; external_order_id: string; sales_order_id: number; order_number: string;
   customer_name: string; customer_email: string; shipping_address: string; total: string; currency: string;
   status: "open" | "cancelled"; payment_status: "pending" | "paid"; payment_reference: string | null; paid_at: string | null;
-  fulfilment: Fulfilment; waiting_for_stock: boolean; cancel_reason: string | null; placed_at: string;
+  fulfilment: Fulfilment; waiting_for_stock: boolean; stock_on_payment: boolean; delivered_at: string | null; cancel_reason: string | null; placed_at: string;
 };
 export type OrderLine = { product_id: number; sku: string; description: string; quantity: number; unit_price: string; line_total: string; reserved: number; waiting: number };
 export type OrderDetail = OnlineOrder & { lines: OrderLine[]; events: { id: number; type: string; message: string; actor: string; created_at: string }[] };
@@ -18,10 +18,17 @@ export type OrderDetail = OnlineOrder & { lines: OrderLine[]; events: { id: numb
 export const channelKindLabels: Record<ChannelKind, string> = { own_webshop: "Own webshop", platform: "Shop platform", marketplace: "Marketplace" };
 export const fulfilmentLabels: Record<Fulfilment, string> = { open: "Not shipped", partially_shipped: "Partly shipped", shipped: "Shipped", invoiced: "Invoiced", cancelled: "Cancelled" };
 
-/** The one next step that matters most for an order in the queue. */
-export function orderState(order: Pick<OnlineOrder, "status" | "payment_status" | "fulfilment" | "waiting_for_stock">): { label: string; tone: "bad" | "warn" | "ok" | "neutral" } {
+/**
+ * The one next step that matters most for an order in the queue. An unpaid order whose stock is held back until
+ * payment (stock_on_payment) waits for the payment, not for stock.
+ */
+export function orderState(order: Pick<OnlineOrder, "status" | "payment_status" | "fulfilment" | "waiting_for_stock"> & Partial<Pick<OnlineOrder, "stock_on_payment" | "delivered_at">>): { label: string; tone: "bad" | "warn" | "ok" | "neutral" } {
   if (order.status === "cancelled") return { label: "Cancelled", tone: "neutral" };
-  if (order.fulfilment === "shipped" || order.fulfilment === "invoiced") return { label: order.payment_status === "paid" ? "Done" : "Shipped, awaiting payment", tone: order.payment_status === "paid" ? "ok" : "warn" };
+  if (order.fulfilment === "shipped" || order.fulfilment === "invoiced") {
+    if (order.payment_status !== "paid") return { label: "Shipped, awaiting payment", tone: "warn" };
+    return order.delivered_at ? { label: "Delivered", tone: "ok" } : { label: "Shipped, delivery to confirm", tone: "ok" };
+  }
+  if (order.stock_on_payment && order.payment_status === "pending") return { label: "Awaiting payment", tone: "warn" };
   if (order.waiting_for_stock) return { label: "Waiting for stock", tone: "bad" };
   if (order.payment_status === "pending") return { label: "Awaiting payment", tone: "warn" };
   return { label: order.fulfilment === "partially_shipped" ? "Partly shipped" : "Ready to ship", tone: "ok" };
@@ -42,4 +49,13 @@ export function importLines(rows: ImportRow[]): { sku: string; quantity: number;
     lines.push(price === "" ? { sku, quantity } : { sku, quantity, unit_price: price });
   }
   return lines.length ? lines : "Add at least one line.";
+}
+
+/** Safety stock as typed in the price list: blank is none; otherwise a whole number up to 1000000, or null. */
+export function parseSafetyStock(value: string): number | null {
+  const text = value.trim();
+  if (text === "") return 0;
+  if (!/^\d+$/.test(text)) return null;
+  const quantity = Number(text);
+  return quantity <= 1_000_000 ? quantity : null;
 }

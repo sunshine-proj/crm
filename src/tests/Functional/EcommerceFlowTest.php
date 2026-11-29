@@ -3,11 +3,13 @@
 namespace App\Tests\Functional;
 
 use App\Entity\User;
+use App\Service\Ecommerce\OnlineOrderService;
 use Doctrine\ORM\EntityManagerInterface;
 
 /**
- * Phase 12, e-commerce first slice: channels and prices, online order import (idempotent), stock reservation that
- * other dispatches cannot take, payment, dispatch through the existing sales and inventory flows, and cancellation.
+ * Phase 12, e-commerce: channels and prices, online order import (idempotent), stock reservation that no other stock
+ * movement can take, payment, dispatch through the existing sales and inventory flows, cancellation, backorder
+ * refusal, safety stock, reservation on payment, expiry of unpaid reservations and delivery confirmation.
  */
 final class EcommerceFlowTest extends ApiTestCase
 {
@@ -87,7 +89,7 @@ final class EcommerceFlowTest extends ApiTestCase
 
     public function test_orders_import_once_reserve_stock_and_dispatch_through_the_sales_order(): void
     {
-        $channel = $this->channel();
+        $channel = $this->channel(['allow_backorders' => true]);
         $this->call('shop', 'PUT', "/api/ecommerce/channels/$channel/listings/".$this->fixture['product'], ['price' => '9.90', 'published' => true]);
 
         self::assertInvalid($this->callAs('cs', 'POST', "/api/ecommerce/channels/$channel/orders", json_encode(['external_order_id' => 'X', 'placed_at' => '2026-11-28', 'customer' => ['name' => 'A', 'email' => 'a@example.test'], 'shipping_address' => 'S', 'lines' => [['sku' => 'CAP-1', 'quantity' => 1]]])), 'no published price and none given');
@@ -150,7 +152,7 @@ final class EcommerceFlowTest extends ApiTestCase
 
     public function test_short_orders_reserve_arriving_stock_when_allocated(): void
     {
-        $channel = $this->channel();
+        $channel = $this->channel(['allow_backorders' => true]);
         $order = $this->import($channel, 'A-1', [['sku' => 'CAP-1', 'quantity' => 2, 'unit_price' => '15.00']]);
         self::assertSame([0, 2, true], [$order['lines'][0]['reserved'], $order['lines'][0]['waiting'], $order['waiting_for_stock']]);
 
@@ -183,5 +185,128 @@ final class EcommerceFlowTest extends ApiTestCase
         self::assertSame(['online_orders_awaiting_payment' => 1, 'online_orders_to_ship' => 1], array_column($this->json()['metrics'], 'value', 'key'));
         self::assertSame(200, $this->callAs('user', 'GET', '/api/dashboard/summary'));
         self::assertSame(['online_orders_awaiting_payment' => 1, 'online_orders_to_ship' => 1], array_column($this->json()['metrics'], 'value', 'key'), 'the module is not restricted, so everyone sees the figures');
+    }
+
+    public function test_a_channel_without_backorders_refuses_orders_it_cannot_cover(): void
+    {
+        $channel = $this->channel();
+        $this->import($channel, 'B-1', [['sku' => 'MUG-1', 'quantity' => 6, 'unit_price' => '9.90']], [], 409);
+        self::assertStringContainsString('does not accept backorders', $this->json()['error']);
+        self::assertStringContainsString('1 × MUG-1', $this->json()['error']);
+        self::assertSame([], $this->call('cs', 'GET', '/api/ecommerce/orders'), 'the refused order is not stored');
+        $this->call('shop', 'PUT', "/api/ecommerce/channels/$channel/listings/".$this->fixture['product'], ['price' => '9.90', 'published' => true]);
+        self::assertSame(5, $this->sellable($channel), 'nothing was reserved');
+
+        $order = $this->import($channel, 'B-1', [['sku' => 'MUG-1', 'quantity' => 5, 'unit_price' => '9.90']]);
+        self::assertSame([5, false], [$order['lines'][0]['reserved'], $order['waiting_for_stock']]);
+        $this->import($channel, 'B-2', [['sku' => 'MUG-1', 'quantity' => 1, 'unit_price' => '9.90']], [], 409);
+    }
+
+    public function test_safety_stock_is_kept_back_from_what_the_channel_may_sell(): void
+    {
+        $channel = $this->channel();
+        $mug = "/api/ecommerce/channels/$channel/listings/".$this->fixture['product'];
+        self::assertInvalid($this->callAs('shop', 'PUT', $mug, '{"price":"9.90","published":true,"safety_stock":-1}'));
+        self::assertInvalid($this->callAs('shop', 'PUT', $mug, '{"price":"9.90","published":true,"safety_stock":"2"}'));
+        self::assertSame([2, 3], array_values(array_intersect_key($this->call('shop', 'PUT', $mug, ['price' => '9.90', 'published' => true, 'safety_stock' => 2]), array_flip(['safety_stock', 'sellable']))));
+
+        // An order that has been placed may still use the safety stock.
+        $order = $this->import($channel, 'S-1', [['sku' => 'MUG-1', 'quantity' => 4]]);
+        self::assertSame(4, $order['lines'][0]['reserved']);
+        self::assertSame(0, $this->sellable($channel), 'never below zero');
+        self::assertSame(0, $this->call('shop', 'PUT', $mug, ['price' => '9.90', 'published' => true])['safety_stock'], 'leaving it out sets none');
+        self::assertSame(1, $this->sellable($channel));
+    }
+
+    public function test_adjustments_transfers_and_supplier_returns_leave_reserved_stock_alone(): void
+    {
+        $channel = $this->channel();
+        $this->import($channel, 'R-1', [['sku' => 'MUG-1', 'quantity' => 3, 'unit_price' => '9.90']]);
+        $product = $this->fixture['product'];
+        $warehouse = $this->fixture['warehouse'];
+
+        self::assertSame(409, $this->callAs('admin', 'POST', '/api/inventory/adjustments', json_encode(['product_id' => $product, 'warehouse_id' => $warehouse, 'quantity_delta' => -3, 'reason' => 'Breakage'])));
+        self::assertStringContainsString('only 2 can be taken', $this->json()['error']);
+        $this->call('admin', 'POST', '/api/inventory/adjustments', ['product_id' => $product, 'warehouse_id' => $warehouse, 'quantity_delta' => -1, 'reason' => 'Breakage'], 201);
+
+        $store = $this->call('admin', 'POST', '/api/inventory/warehouses', ['code' => 'STORE', 'name' => 'Store'], 201)['id'];
+        $transfer = ['product_id' => $product, 'from_warehouse_id' => $warehouse, 'to_warehouse_id' => $store, 'moved_on' => '2026-11-29'];
+        self::assertSame(409, $this->callAs('inventory', 'POST', '/api/inventory/transfers', json_encode($transfer + ['quantity' => 2])), $this->lastBody);
+        $this->call('inventory', 'POST', '/api/inventory/transfers', $transfer + ['quantity' => 1], 201);
+
+        // 3 on hand, all 3 reserved: the supplier cannot take any back.
+        $po = $this->call('user', 'GET', '/api/inventory/purchase-orders')[0]['id'];
+        self::assertSame(409, $this->callAs('inventory', 'POST', '/api/inventory/returns', json_encode(['return_type' => 'supplier', 'source_type' => 'purchase_order', 'source_id' => $po, 'warehouse_id' => $warehouse, 'returned_at' => '2026-11-29', 'items' => [['product_id' => $product, 'quantity' => 1]]])), $this->lastBody);
+        self::assertStringContainsString('reserved for online orders', $this->json()['error']);
+
+        // Stock movements in, and switching the module off (reservations no longer count), are unaffected.
+        $this->call('admin', 'POST', '/api/inventory/adjustments', ['product_id' => $product, 'warehouse_id' => $warehouse, 'quantity_delta' => 2, 'reason' => 'Found'], 201);
+        self::assertSame(200, $this->callAs('admin', 'PUT', '/api/settings/modules/ecommerce', '{"enabled":false}'));
+        $this->call('admin', 'POST', '/api/inventory/adjustments', ['product_id' => $product, 'warehouse_id' => $warehouse, 'quantity_delta' => -5, 'reason' => 'Stocktake'], 201);
+    }
+
+    public function test_stock_can_be_reserved_on_payment_and_unpaid_reservations_expire(): void
+    {
+        self::assertSame(200, $this->callAs('admin', 'PUT', '/api/settings/modules/ecommerce', json_encode(['settings' => ['reserve_on_payment' => true]])), $this->lastBody);
+        $channel = $this->channel();
+        $this->call('shop', 'PUT', "/api/ecommerce/channels/$channel/listings/".$this->fixture['product'], ['price' => '9.90', 'published' => true]);
+
+        $order = $this->import($channel, 'P-1', [['sku' => 'MUG-1', 'quantity' => 2]]);
+        self::assertSame([0, 2, true, true], [$order['lines'][0]['reserved'], $order['lines'][0]['waiting'], $order['waiting_for_stock'], $order['stock_on_payment']]);
+        self::assertSame(['imported', 'awaiting_payment'], array_column($order['events'], 'type'));
+        self::assertSame(5, $this->sellable($channel), 'nothing is held before payment');
+        // Paid in the import: held at once.
+        $paidAtImport = $this->import($channel, 'P-2', [['sku' => 'MUG-1', 'quantity' => 1]], ['payment' => ['reference' => 'psp_2']]);
+        self::assertSame([1, ['imported', 'reserved', 'paid']], [$paidAtImport['lines'][0]['reserved'], array_column($paidAtImport['events'], 'type')]);
+        // A channel without backorders still refuses what its stock cannot cover.
+        $this->import($channel, 'P-3', [['sku' => 'MUG-1', 'quantity' => 5]], [], 409);
+
+        $paid = $this->call('cs', 'POST', '/api/ecommerce/orders/'.$order['id'].'/payment', ['reference' => 'bank-1']);
+        self::assertSame([2, false, false], [$paid['lines'][0]['reserved'], $paid['waiting_for_stock'], $paid['stock_on_payment']]);
+        self::assertSame(['imported', 'awaiting_payment', 'paid', 'reserved'], array_column($paid['events'], 'type'));
+        self::assertSame(2, $this->sellable($channel));
+
+        // Reserved on import, released when unpaid for longer than the limit; paid orders keep theirs.
+        self::assertSame(200, $this->callAs('admin', 'PUT', '/api/settings/modules/ecommerce', json_encode(['settings' => ['reserve_on_payment' => false, 'unpaid_reservation_hours' => 24]])), $this->lastBody);
+        self::assertSame(400, $this->callAs('admin', 'PUT', '/api/settings/modules/ecommerce', json_encode(['settings' => ['unpaid_reservation_hours' => 721]])));
+        $unpaid = $this->import($channel, 'P-4', [['sku' => 'MUG-1', 'quantity' => 2]]);
+        self::assertSame([2, false], [$unpaid['lines'][0]['reserved'], $unpaid['stock_on_payment']]);
+        $service = static::getContainer()->get(OnlineOrderService::class);
+        self::assertSame(0, $service->expireUnpaidReservations(new \DateTimeImmutable('+23 hours')));
+        self::assertSame(1, $service->expireUnpaidReservations(new \DateTimeImmutable('+25 hours')));
+        self::assertSame(0, $service->expireUnpaidReservations(new \DateTimeImmutable('+25 hours')), 'safe to run again');
+        $lapsed = $this->call('cs', 'GET', '/api/ecommerce/orders/'.$unpaid['id']);
+        self::assertSame([0, 2, true], [$lapsed['lines'][0]['reserved'], $lapsed['lines'][0]['waiting'], $lapsed['stock_on_payment']]);
+        self::assertSame('reservation_expired', array_column($lapsed['events'], 'type')[2]);
+        self::assertStringContainsString('2 × MUG-1', $lapsed['events'][2]['message']);
+        self::assertSame(2, $this->sellable($channel), '5 less the 3 held for the two paid orders');
+
+        // Customer service may hold it again by hand; with no limit, nothing expires; paying keeps the stock held.
+        self::assertSame([2, 0], array_values(array_intersect_key($this->call('cs', 'POST', '/api/ecommerce/orders/'.$unpaid['id'].'/allocate')['lines'][0], array_flip(['reserved', 'waiting']))));
+        self::assertSame(200, $this->callAs('admin', 'PUT', '/api/settings/modules/ecommerce', json_encode(['settings' => ['unpaid_reservation_hours' => 0]])));
+        self::assertSame(0, $service->expireUnpaidReservations(new \DateTimeImmutable('+1000 hours')));
+        $settled = $this->call('cs', 'POST', '/api/ecommerce/orders/'.$unpaid['id'].'/payment', ['reference' => 'bank-4']);
+        self::assertSame([2, false], [$settled['lines'][0]['reserved'], $settled['stock_on_payment']]);
+        self::assertSame('paid', array_column($settled['events'], 'type')[count($settled['events']) - 1], 'nothing left to reserve after payment');
+        self::assertSame(0, $this->sellable($channel));
+    }
+
+    public function test_delivery_is_confirmed_once_the_order_has_shipped(): void
+    {
+        $channel = $this->channel();
+        $order = $this->import($channel, 'D-1', [['sku' => 'MUG-1', 'quantity' => 2, 'unit_price' => '9.90']], ['payment' => ['reference' => 'psp_1']]);
+        self::assertNull($order['delivered_at']);
+        $delivered = '/api/ecommerce/orders/'.$order['id'].'/delivered';
+        self::assertSame(409, $this->callAs('cs', 'POST', $delivered, '{}'), 'nothing has shipped');
+        $this->call('user', 'POST', '/api/sales-orders/'.$order['sales_order_id'].'/shipments', ['items' => [['product_id' => $this->fixture['product'], 'quantity' => 1]]], 201);
+        self::assertSame(409, $this->callAs('cs', 'POST', $delivered, '{}'), 'only part has shipped');
+        $this->call('user', 'POST', '/api/sales-orders/'.$order['sales_order_id'].'/shipments', ['items' => [['product_id' => $this->fixture['product'], 'quantity' => 1]]], 201);
+        self::assertInvalid($this->callAs('cs', 'POST', $delivered, '{"delivered_at":"2026-11-01T10:00:00+01:00"}'), 'before the order was placed');
+        self::assertInvalid($this->callAs('cs', 'POST', $delivered, '{"delivered_at":"soon"}'));
+        $done = $this->call('cs', 'POST', $delivered, ['delivered_at' => '2026-11-29T09:30:00+01:00']);
+        self::assertStringStartsWith('2026-11-29T', $done['delivered_at']);
+        self::assertSame('delivered', array_column($done['events'], 'type')[count($done['events']) - 1]);
+        self::assertSame(409, $this->callAs('cs', 'POST', $delivered, '{}'), 'confirmed once');
+        self::assertSame(403, $this->callAs('user', 'POST', $delivered, '{}'));
     }
 }

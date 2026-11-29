@@ -7,7 +7,8 @@ use Doctrine\ORM\Mapping as ORM;
 
 /**
  * Stock held in a warehouse for one product of an online order. Active reservations lower the sellable stock and
- * cannot be taken by any other dispatch; dispatching the order uses them up, and cancelling the order releases them.
+ * cannot be taken by any other stock movement; dispatching the order uses them up, cancelling the order releases them,
+ * and an unpaid order's reservations expire after the e-commerce module's time limit.
  */
 #[ORM\Entity(repositoryClass: StockReservationRepository::class)]
 #[ORM\Table(name: 'stock_reservation')]
@@ -89,4 +90,14 @@ class StockReservation
             $this->updatedAt = new \DateTimeImmutable();
         }
     }
+
+    public function expire(): void
+    {
+        if ($this->isActive()) {
+            $this->status = 'expired';
+            $this->updatedAt = new \DateTimeImmutable();
+        }
+    }
+
+    public function getCreatedAt(): \DateTimeImmutable { return $this->createdAt; }
 }

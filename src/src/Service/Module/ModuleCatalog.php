@@ -160,6 +160,10 @@ final class ModuleCatalog
         'subcontracting' => [
             'compliance_warning_days' => ['label' => 'Remind this many days before a required subcontractor document expires', 'type' => 'int', 'min' => 1, 'max' => 180, 'default' => 30],
         ],
+        'ecommerce' => [
+            'reserve_on_payment' => ['label' => 'Reserve stock for an online order only once it is paid (otherwise when it is imported)', 'type' => 'bool', 'default' => false],
+            'unpaid_reservation_hours' => ['label' => 'Release stock reserved for unpaid online orders after this many hours (0: keep it until cancelled)', 'type' => 'int', 'min' => 0, 'max' => 720, 'default' => 0],
+        ],
     ];
 
     public static function exists(string $key): bool

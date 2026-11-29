@@ -446,7 +446,7 @@ Decisions (2026-11-28): general contractor first; EU-generic rules (configurable
 
 Goal: an online retailer can run its business in the system: a sellable catalog with variants, sales channels (its own webshop and connected shops or marketplaces), consumer customers, orders with payment, stock reservation, fulfilment and shipping, returns and refunds, and the accounting behind them. Business-specific configuration is grouped into business profiles that an administrator switches on and off under Settings, like modules, so one installation can serve a construction company, an online shop, or a company that is both. Builds on products, sales orders and shipments, inventory (warehouses, stock, returns, valuation), invoices and credit notes, tax codes and jurisdiction rules, accounting, bank statement matching and the Phase 9 module catalog.
 
-Status: business profiles implemented on 2026-11-29: catalog, switching with preview, settings applied only where nobody changed them, module handover between profiles, presets built from profiles, navigation, wording and dashboard per profile, the Settings panel and `hasProfile()`. Verified with PHPUnit (full SQLite suite, and the profile and module flows on PostgreSQL 17), `scripts/verify-migrations.sh`, Vitest and `npm run build`. E-commerce first slice on 2026-11-29: the `ecommerce` module and the E-commerce profile, `ROLE_ECOMMERCE_MANAGER` and `ROLE_CUSTOMER_SERVICE`, sales channels with net prices, online order import (once per channel order id), stock reservation that no other dispatch can take, payment marking, allocation of arrived stock, cancellation, the order timeline and the E-commerce screens. It was chosen to need none of the open decisions below. Verified with the full SQLite suite, the commerce flows on PostgreSQL 17, `scripts/verify-migrations.sh`, Vitest and `npm run build`.
+Status: business profiles implemented on 2026-11-29: catalog, switching with preview, settings applied only where nobody changed them, module handover between profiles, presets built from profiles, navigation, wording and dashboard per profile, the Settings panel and `hasProfile()`. Verified with PHPUnit (full SQLite suite, and the profile and module flows on PostgreSQL 17), `scripts/verify-migrations.sh`, Vitest and `npm run build`. E-commerce first slice on 2026-11-29: the `ecommerce` module and the E-commerce profile, `ROLE_ECOMMERCE_MANAGER` and `ROLE_CUSTOMER_SERVICE`, sales channels with net prices, online order import (once per channel order id), stock reservation that no other dispatch can take, payment marking, allocation of arrived stock, cancellation, the order timeline and the E-commerce screens. It was chosen to need none of the open decisions below. Verified with the full SQLite suite, the commerce flows on PostgreSQL 17, `scripts/verify-migrations.sh`, Vitest and `npm run build`. Second slice on 2026-11-29, again needing no open decision: adjustments, transfers and supplier returns can no longer take reserved stock (and the dispatch re-check now counts the movement it guards), safety stock per listing, refusal of orders a channel without backorders cannot cover, reservation on payment and expiry of unpaid reservations (module settings), and delivery confirmation.
 
 ### Decisions to make before implementation
 
@@ -481,7 +481,8 @@ Status: business profiles implemented on 2026-11-29: catalog, switching with pre
 - [x] `ROLE_ECOMMERCE_MANAGER` (channels and prices; inherits customer service), `ROLE_CUSTOMER_SERVICE` (online orders: import, payment, allocation, cancellation), with warehouse work under `ROLE_INVENTORY` and money under `ROLE_FINANCE`, all inherited by `ROLE_ADMIN` and assignable with `app:user:roles`.
 - [x] Every new route classified in `ApiAccessPolicyTest` (`CUSTOMER_SERVICE_ROUTES`, `ECOMMERCE_MANAGER_ROUTES`), with the role hierarchy pinned.
 - [ ] Public storefront and webhook routes in their own group with no user session.
-- [ ] Module settings: default channel, order number prefix, stock reservation timeout, refund limit without finance approval, and the return window in days.
+- [x] Module settings: reserve stock on payment instead of import (`reserve_on_payment`) and release unpaid orders' reservations after a number of hours (`unpaid_reservation_hours`, 0 keeps them).
+- [ ] Module settings still to come with their features: default channel, order number prefix, refund limit without finance approval, and the return window in days.
 
 ### Catalog for online selling
 
@@ -490,7 +491,7 @@ Status: business profiles implemented on 2026-11-29: catalog, switching with pre
 - [x] One net price per product and channel, in the channel currency (`channel_listing`, integer minor units).
 - [ ] Price lists per currency, tax-inclusive prices, sale prices and validity dates.
 - [x] Availability per channel: published or hidden, and sellable stock (on hand minus active reservations) in the channel's warehouse (`GET /api/ecommerce/channels/{id}/availability`, what a connector would push).
-- [ ] Safety stock, and refusing orders the channel cannot backorder (today short orders are always accepted and wait for stock; the channel's backorder setting is only recorded).
+- [x] Safety stock per listing, kept back from what the channel is offered (`safety_stock`; placed orders may still use it), and refusing an import that a channel without backorders cannot cover from free stock (409, nothing stored).
 - [ ] Bundles and kits that consume their component stock, and digital goods without shipping.
 - [ ] Catalog import and export (CSV), with formula-injection protection on export.
 
@@ -507,9 +508,10 @@ Status: business profiles implemented on 2026-11-29: catalog, switching with pre
 - [x] Online orders: channel and external order id (imported once; a repeated import returns the stored order), customer name and email, shipping address, lines with their price as charged (or the channel price), and the payment state. Each runs as an ordinary sales order billed to the channel's client account (`OnlineOrderService`).
 - [ ] Billing address, tax snapshots, shipping charges and discounts on online orders.
 - [x] Order lifecycle: payment pending or paid, fulfilment from the sales order (not shipped, partly shipped, shipped, invoiced), cancellation until something has shipped, and an append-only timeline (imported, reserved, stock short, paid, dispatched, cancelled).
-- [ ] Delivery confirmation as a state. 
+- [x] Delivery confirmation once the whole order has shipped (`POST /api/ecommerce/orders/{id}/delivered`, `delivered_at`, timeline event).
 - [x] Stock reservation when an order is imported, as far as stock allows; arrived stock is reserved with "allocate"; cancellation releases it. Reserving and dispatching take the same warehouse row lock, and every dispatch may use only stock not reserved for other orders, checked again under the lock (`StockReservations`). Dispatching an online order's shipment uses up its reservation.
-- [ ] Reservation on payment instead of import (by setting), expiry of unpaid reservations, and allocation across several warehouses by priority.
+- [x] Reservation on payment instead of import (by setting); payment reserves whatever the order still needs. Unpaid orders' reservations expire in `app:reminders:run` (status `expired`, timeline event), rechecked under the order and warehouse locks.
+- [ ] Allocation across several warehouses by priority.
 - [ ] Invoices created automatically when an order is paid or shipped (by setting), from the order's snapshots and never recalculated in the browser.
 - [ ] Connectors import orders and push stock levels, prices and shipment tracking, with retries and a sync log per channel.
 
@@ -583,7 +585,8 @@ Status: business profiles implemented on 2026-11-29: catalog, switching with pre
 
 ### Known limits of the first slice
 
-- Only sales dispatch respects reservations. Stock transfers, supplier returns and adjustments can still take reserved stock, and sellable stock then shows 0 until the order is allocated again.
+- Reservations hold stock in the channel's one warehouse only.
+- A refused import (channel without backorders) leaves nothing in the system; the connector or person entering it has to cancel it on the channel.
 - Online orders carry product lines only: no shipping charge, discount or tax-inclusive price yet. Invoicing uses the existing sales order invoice, which requires the order to be fully shipped.
 - Payment is recorded by hand with a reference; nothing reaches a payment provider or the ledger until the invoice is paid.
 - Orders come in through the authenticated API or the manual entry form; no connector imports them yet.
