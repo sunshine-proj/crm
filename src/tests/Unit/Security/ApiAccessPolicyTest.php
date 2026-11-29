@@ -18,6 +18,8 @@ final class ApiAccessPolicyTest extends TestCase
 {
     /** Routes any authenticated user may call. */
     private const USER_ROUTES = [
+        'api_ecommerce_returns_list',
+        'api_ecommerce_tax_rates_list',
         'api_client_activities_list', 'api_client_activities_create',
         'api_client_contacts_list', 'api_clients_list', 'api_clients_show', 'api_dashboard_summary',
         'api_finance_currencies',
@@ -149,6 +151,8 @@ final class ApiAccessPolicyTest extends TestCase
 
     /** Routes that require ROLE_FINANCE (administrators inherit it). */
     private const FINANCE_ROUTES = [
+        'api_ecommerce_tax_rates_save', 'api_ecommerce_tax_rates_delete', 'api_ecommerce_reports_margins', 'api_ecommerce_reports_oss', 'api_ecommerce_reports_reconciliation',
+        'api_payments_config', 'api_payments_gift_cards_issue', 'api_payments_gift_cards_expiry', 'api_payments_gift_cards_void', 'api_payments_gift_cards_liability', 'api_payments_refunds', 'api_payments_refund_approve', 'api_payments_refund_reject', 'api_payments_payouts', 'api_payments_payout_match', 'api_payments_payout_auto_match',
         'api_finance_account_mappings',
         'api_finance_accounts_list',
         'api_finance_periods_list',
@@ -184,6 +188,8 @@ final class ApiAccessPolicyTest extends TestCase
 
     /** Stock-changing routes that require ROLE_INVENTORY (administrators inherit it; finance users do not). */
     private const INVENTORY_ROUTES = [
+        'api_ecommerce_returns_receive',
+        'api_fulfilment_queue', 'api_fulfilment_pick_lists', 'api_fulfilment_pick_lists_create', 'api_fulfilment_pick_lists_picked', 'api_fulfilment_order', 'api_fulfilment_scan', 'api_fulfilment_pack', 'api_fulfilment_partners',
         'api_inventory_purchase_orders_create', 'api_inventory_goods_receipt_create',
         'api_inventory_sales_shipment_dispatch', 'api_inventory_returns_create',
         // Stock transfers between warehouses and site stores.
@@ -199,6 +205,7 @@ final class ApiAccessPolicyTest extends TestCase
 
     /** Routes that require ROLE_ADMIN. */
     private const ADMIN_ROUTES = [
+        'api_payments_config_stripe', 'api_fulfilment_partners_create', 'api_fulfilment_partners_update',
         'api_client_contacts_create', 'api_client_contacts_update', 'api_client_contacts_delete',
         'api_clients_create', 'api_clients_update', 'api_clients_delete',
         'api_finance_account_mappings_update',
@@ -239,12 +246,38 @@ final class ApiAccessPolicyTest extends TestCase
     private const CUSTOMER_SERVICE_ROUTES = [
         'api_ecommerce_channels_list', 'api_ecommerce_listings_list', 'api_ecommerce_availability', 'api_ecommerce_orders_import',
         'api_ecommerce_orders_list', 'api_ecommerce_orders_show', 'api_ecommerce_orders_payment', 'api_ecommerce_orders_allocate', 'api_ecommerce_orders_cancel', 'api_ecommerce_orders_delivered',
+        'api_ecommerce_catalog_categories_list', 'api_ecommerce_catalog_items_list', 'api_ecommerce_catalog_items_show', 'api_ecommerce_catalog_products_show',
+        'api_ecommerce_catalog_images_file', 'api_ecommerce_catalog_export',
+        'api_ecommerce_customers_list', 'api_ecommerce_customers_create', 'api_ecommerce_customers_show', 'api_ecommerce_customers_update', 'api_ecommerce_customers_consent',
+        'api_promotions_list',
+        'api_ecommerce_returns_order', 'api_ecommerce_returns_create', 'api_ecommerce_returns_approve', 'api_ecommerce_returns_reject', 'api_ecommerce_returns_refund', 'api_ecommerce_returns_exchange',
+        'api_fulfilment_methods', 'api_fulfilment_channel_warehouses',
+        'api_payments_order', 'api_payments_gift_cards', 'api_payments_gift_cards_show', 'api_payments_gift_cards_lookup', 'api_payments_gift_cards_block', 'api_payments_gift_cards_new_code', 'api_payments_gift_card_redeem', 'api_payments_start', 'api_payments_capture', 'api_payments_refund', 'api_payments_disputes',
+        'api_ecommerce_customers_addresses_create', 'api_ecommerce_customers_addresses_update', 'api_ecommerce_customers_addresses_delete', 'api_ecommerce_customers_export',
     ];
 
     /** Sales channels and channel prices: ROLE_ECOMMERCE_MANAGER. */
-    private const ECOMMERCE_MANAGER_ROUTES = ['api_ecommerce_channels_create', 'api_ecommerce_channels_update', 'api_ecommerce_listings_save'];
+    private const ECOMMERCE_MANAGER_ROUTES = [
+        'api_ecommerce_channels_create', 'api_ecommerce_channels_update', 'api_ecommerce_listings_save',
+        'api_ecommerce_catalog_categories_create', 'api_ecommerce_catalog_categories_update', 'api_ecommerce_catalog_items_create', 'api_ecommerce_catalog_items_update',
+        'api_ecommerce_catalog_variants_create', 'api_ecommerce_catalog_products_describe', 'api_ecommerce_catalog_components_save', 'api_ecommerce_catalog_images_create',
+        'api_ecommerce_catalog_images_delete', 'api_ecommerce_catalog_import', 'api_ecommerce_customers_erase',
+        'api_promotions_create', 'api_promotions_update', 'api_ecommerce_reports_sales', 'api_ecommerce_reports_returns', 'api_ecommerce_reports_stock', 'api_fulfilment_methods_save', 'api_fulfilment_channel_warehouses_save',
+        'api_ecommerce_integration_show', 'api_ecommerce_integration_keys_create', 'api_ecommerce_integration_keys_revoke', 'api_ecommerce_integration_connector_secret',
+        'api_ecommerce_integration_origins', 'api_ecommerce_integration_endpoints_create', 'api_ecommerce_integration_endpoints_update', 'api_ecommerce_integration_endpoints_rotate',
+        'api_ecommerce_integration_endpoints_delete', 'api_ecommerce_integration_sync', 'api_ecommerce_integration_sync_log', 'api_ecommerce_integration_outbox', 'api_ecommerce_integration_outbox_retry',
+    ];
 
-    private const PUBLIC_ROUTES = ['api_login'];
+    private const PUBLIC_ROUTES = [
+        'api_login',
+        // Storefront (channel API key, StorefrontRequestSubscriber) and connector (signed body) routes: no user session.
+        'api_storefront_catalog', 'api_storefront_catalog_item', 'api_storefront_image', 'api_storefront_carts_create', 'api_storefront_carts_show',
+        'api_storefront_carts_update', 'api_storefront_carts_checkout', 'api_storefront_carts_gift_card', 'api_storefront_carts_payment', 'api_storefront_gift_card_balance', 'api_connectors_orders', 'api_connectors_cancellations', 'api_connectors_returns',
+        // Stripe webhooks: verified by the Stripe-Signature header.
+        'api_payments_stripe_webhook',
+        // Fulfilment partners: signed with the partner secret.
+        'api_connectors_fulfilment_shipments', 'api_connectors_fulfilment_stock',
+    ];
 
     public function test_every_api_route_is_classified_and_declares_the_expected_role(): void
     {

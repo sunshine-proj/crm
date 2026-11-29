@@ -63,7 +63,8 @@ final class FinancePostingService
         $totalDebits = 0;
         $totalCredits = 0;
         foreach ($lines as $line) {
-            $account = $mappings[$line['role']] ?? null;
+            // A line may name its account (for example a sales channel's own revenue account) instead of the mapping.
+            $account = ($line['account'] ?? null) instanceof LedgerAccount ? $line['account'] : ($mappings[$line['role']] ?? null);
             if (!$account instanceof LedgerAccount || !$account->isActive()) {
                 throw new \DomainException(sprintf('Configure an active %s account before posting.', str_replace('_', ' ', $line['role'])));
             }
@@ -136,6 +137,9 @@ final class FinancePostingService
                 'retention_payable',
                 'advance_received',
                 'contract_wip',
+                'payment_clearing',
+                'payment_fees',
+                'gift_card_liability',
             ], null);
         }
 
@@ -194,6 +198,9 @@ final class FinancePostingService
             'retention_payable' => 'liability',
             'advance_received' => 'liability',
             'contract_wip' => 'asset',
+            'payment_clearing' => 'asset',
+            'payment_fees' => 'expense',
+            'gift_card_liability' => 'liability',
         ];
         $mappings = [];
         foreach ($expectedTypes as $role => $expectedType) {

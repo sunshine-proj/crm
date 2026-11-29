@@ -8,7 +8,7 @@ import { getOrganizationDefaultCurrency } from "../lib/organizationSettings";
 type Currency = { code: string; name: string; minor_unit: number };
 type Account = { id: number; code: string; name: string; type: string; active: boolean };
 type Period = { id: number; name: string; starts_on: string; ends_on: string; closed: boolean };
-type MappingRole = "accounts_receivable" | "revenue" | "cash" | "accounts_payable" | "project_expense" | "expense_payable" | "inventory" | "cost_of_sales" | "goods_received_not_invoiced" | "inventory_adjustment" | "purchase_price_variance" | "tax_payable" | "retention_receivable" | "retention_payable" | "advance_received" | "contract_wip";
+type MappingRole = "accounts_receivable" | "revenue" | "cash" | "accounts_payable" | "project_expense" | "expense_payable" | "inventory" | "cost_of_sales" | "goods_received_not_invoiced" | "inventory_adjustment" | "purchase_price_variance" | "tax_payable" | "retention_receivable" | "retention_payable" | "advance_received" | "contract_wip" | "payment_clearing" | "payment_fees" | "gift_card_liability";
 type MappingResponse = { mappings: Record<MappingRole, number | null>; accounts: Account[] };
 type FinancialStatements = {
   currency: string;
@@ -76,11 +76,14 @@ const mappingRoles: { key: MappingRole; label: string }[] = [
   { key: "retention_payable", label: "Construction: retention payable (liability)" },
   { key: "advance_received", label: "Construction: advance received (liability)" },
   { key: "contract_wip", label: "Construction: contract work in progress (asset)" },
+  { key: "payment_clearing", label: "E-commerce: payment provider clearing (asset)" },
+  { key: "payment_fees", label: "E-commerce: payment provider fees (expense)" },
+  { key: "gift_card_liability", label: "E-commerce: gift cards owed to their holders (liability)" },
 ];
 const tab = ref<Tab>("Ledger");
 const currencies = ref<Currency[]>([]);
 const accounts = ref<Account[]>([]);
-const mappings = ref<Record<MappingRole, number | null>>({ accounts_receivable: null, revenue: null, cash: null, accounts_payable: null, project_expense: null, expense_payable: null, inventory: null, cost_of_sales: null, goods_received_not_invoiced: null, inventory_adjustment: null, purchase_price_variance: null, tax_payable: null, retention_receivable: null, retention_payable: null, advance_received: null, contract_wip: null });
+const mappings = ref<Record<MappingRole, number | null>>({ accounts_receivable: null, revenue: null, cash: null, accounts_payable: null, project_expense: null, expense_payable: null, inventory: null, cost_of_sales: null, goods_received_not_invoiced: null, inventory_adjustment: null, purchase_price_variance: null, tax_payable: null, retention_receivable: null, retention_payable: null, advance_received: null, contract_wip: null, payment_clearing: null, payment_fees: null, gift_card_liability: null });
 const financialStatements = ref<FinancialStatements | null>(null);
 const reconciliation = ref<Reconciliation | null>(null);
 const periods = ref<Period[]>([]);

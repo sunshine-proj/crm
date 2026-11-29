@@ -101,7 +101,19 @@ final class ModuleCatalog
         ],
         'ecommerce' => [
             'label' => 'E-commerce', 'description' => 'Sales channels (own webshop, shop platforms, marketplaces) with their prices, online orders imported once per channel order, stock reserved for them, payment and cancellation.',
-            'requires' => ['sales', 'inventory', 'invoices'], 'route_prefixes' => ['api_ecommerce_'], 'default_enabled' => false,
+            'requires' => ['sales', 'inventory', 'invoices'], 'route_prefixes' => ['api_ecommerce_', 'api_storefront_', 'api_connectors_'], 'default_enabled' => false,
+        ],
+        'fulfilment' => [
+            'label' => 'Fulfilment', 'description' => 'Warehouse work for orders: packing queue, batch pick lists, packing with scan checks, carriers and tracking, shipping methods and rates at checkout, several warehouses per channel, and 3PL and dropship partners.',
+            'requires' => ['sales', 'inventory'], 'route_prefixes' => ['api_fulfilment_', 'api_connectors_fulfilment_'], 'default_enabled' => false,
+        ],
+        'payments' => [
+            'label' => 'Payments', 'description' => 'Online payments: card payments through Stripe captured on order or on shipment, bank transfer and cash on delivery, gift cards, refunds with finance approval above a limit, chargebacks, and payouts reconciled with the bank statement.',
+            'requires' => ['ecommerce'], 'route_prefixes' => ['api_payments_'], 'default_enabled' => false,
+        ],
+        'promotions' => [
+            'label' => 'Promotions', 'description' => 'Discount codes and automatic promotions for online orders: percentage or fixed off, free shipping, buy X get Y, with minimum order, validity and usage limits.',
+            'requires' => ['ecommerce'], 'route_prefixes' => ['api_promotions_'], 'default_enabled' => false,
         ],
     ];
 
@@ -112,6 +124,9 @@ final class ModuleCatalog
         // Shared lookups used by several modules: the user picker and the currency list.
         'api_projects_managers', 'api_finance_currencies',
     ];
+
+    /** Routes without a user session (storefront API, connectors): only the module switch applies, not role limits. */
+    public const PUBLIC_ROUTE_PREFIXES = ['api_storefront_', 'api_connectors_', 'api_payments_stripe_webhook'];
 
     /** Single routes that also need another module. */
     public const ROUTE_REQUIREMENTS = [
@@ -130,6 +145,11 @@ final class ModuleCatalog
         'api_construction_site_crew_time_list' => ['time_tracking'],
         'api_construction_site_crew_time_create' => ['time_tracking'],
         'api_subcontracts_claims_payable_queue' => ['accounting'],
+        // Shipping methods and channel warehouses belong to online selling.
+        'api_fulfilment_channel_warehouses' => ['ecommerce'],
+        'api_fulfilment_channel_warehouses_save' => ['ecommerce'],
+        'api_fulfilment_methods' => ['ecommerce'],
+        'api_fulfilment_methods_save' => ['ecommerce'],
     ];
 
     /** Roles an administrator may restrict a module to (administrators always see enabled modules). */
@@ -138,7 +158,7 @@ final class ModuleCatalog
     /**
      * Per-module settings with their type, range and default (today's behavior).
      *
-     * @var array<string, array<string, array{label: string, type: 'int'|'bool', min?: int, max?: int, default: int|bool}>>
+     * @var array<string, array<string, array{label: string, type: 'int'|'bool'|'text', min?: int, max?: int, pattern?: string, hint?: string, options?: array<int, string>, default: int|bool|string}>>
      */
     public const SETTINGS = [
         'time_tracking' => [
@@ -157,12 +177,26 @@ final class ModuleCatalog
         'equipment' => [
             'reminder_days' => ['label' => 'Remind this many days before a service, an inspection expiry or a planned off-hire date', 'type' => 'int', 'min' => 1, 'max' => 90, 'default' => 14],
         ],
+        'payments' => [
+            'capture_on_shipment' => ['label' => 'Capture card payments when the order has fully shipped (otherwise when the customer pays)', 'type' => 'bool', 'default' => false],
+            'bank_transfer' => ['label' => 'Offer payment by bank transfer at checkout', 'type' => 'bool', 'default' => true],
+            'cash_on_delivery' => ['label' => 'Offer cash on delivery at checkout', 'type' => 'bool', 'default' => false],
+            'refund_limit' => ['label' => 'Refunds up to this amount (in the order currency) need no finance approval', 'type' => 'int', 'min' => 0, 'max' => 100000, 'default' => 100],
+            'gift_cards' => ['label' => 'Sell gift cards (products of kind gift card) and accept them as payment', 'type' => 'bool', 'default' => false],
+            'gift_card_validity_months' => ['label' => 'Gift cards expire this many months after they are issued (0: never; check the consumer rules of the countries you sell to)', 'type' => 'int', 'min' => 0, 'max' => 120, 'default' => 0],
+        ],
         'subcontracting' => [
             'compliance_warning_days' => ['label' => 'Remind this many days before a required subcontractor document expires', 'type' => 'int', 'min' => 1, 'max' => 180, 'default' => 30],
         ],
         'ecommerce' => [
             'reserve_on_payment' => ['label' => 'Reserve stock for an online order only once it is paid (otherwise when it is imported)', 'type' => 'bool', 'default' => false],
             'unpaid_reservation_hours' => ['label' => 'Release stock reserved for unpaid online orders after this many hours (0: keep it until cancelled)', 'type' => 'int', 'min' => 0, 'max' => 720, 'default' => 0],
+            'auto_invoice' => ['label' => 'Create the draft invoice of an online order automatically', 'type' => 'int', 'min' => 0, 'max' => 2, 'default' => 0, 'options' => [0 => 'No, finance creates it', 1 => 'When the order is paid', 2 => 'When the order has fully shipped']],
+            'oss_registered' => ['label' => 'Registered for the EU One-Stop Shop: charge the destination country\'s VAT on consumer sales to other EU countries', 'type' => 'bool', 'default' => false],
+            'order_number_prefix' => ['label' => 'Number online orders with this prefix instead of SO (letters and digits, up to 10; empty keeps SO)', 'type' => 'text', 'max' => 10, 'pattern' => '/^[A-Z0-9]{0,10}$/D', 'hint' => 'up to 10 capital letters or digits.', 'default' => ''],
+            'default_channel' => ['label' => 'Channel chosen first when customer service enters an order (channel id; 0 for none)', 'type' => 'int', 'min' => 0, 'max' => 1000000, 'default' => 0],
+            'return_window_days' => ['label' => 'Days after delivery within which online orders may be returned (consumers always get at least the 14-day withdrawal period)', 'type' => 'int', 'min' => 0, 'max' => 365, 'default' => 30],
+            'ioss_registered' => ['label' => 'Registered for the EU Import One-Stop Shop: charge destination VAT on consignments up to EUR 150 shipped into the EU from outside', 'type' => 'bool', 'default' => false],
         ],
     ];
 

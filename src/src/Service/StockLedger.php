@@ -35,6 +35,9 @@ final class StockLedger
         if ($quantityDelta === 0) {
             throw new \InvalidArgumentException('Stock movement quantity cannot be zero.');
         }
+        if ($product->getKind() !== 'physical') {
+            throw new \InvalidArgumentException(sprintf('%s is a %s product and holds no stock of its own.', $product->getSku(), $product->getKind() === 'bundle' ? 'bundle' : str_replace('_', ' ', $product->getKind())));
+        }
         if ($quantityDelta === PHP_INT_MIN) {
             throw new \InvalidArgumentException('Stock movement quantity is outside the supported range.');
         }

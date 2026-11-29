@@ -10,6 +10,8 @@ parameters:
     # Managed (DMS) document files. Kept inside the uploaded-documents folder that the daily backup archives
     # recursively (docs/BACKUP.md), so registry files are backed up and restored with project documents.
     app.dms_storage_dir: '%kernel.project_dir%/var/project-documents/dms'
+    # Catalog pictures live next to the documents, so the existing backup covers them.
+    app.catalog_storage_dir: '%kernel.project_dir%/var/project-documents/catalog'
     # clamd address for scanning DMS uploads (tcp://host:3310 or unix:///path/clamd.sock); empty disables scanning.
     app.dms_clamav_dsn: '%env(DMS_CLAMAV_DSN)%'
     app.dms_clamav_timeout: 30
@@ -29,5 +31,8 @@ services:
     # please note that last definitions always *replace* previous ones
 
 when@test:
+    services:
+        App\Tests\Support\RecordedHttp: ~
     parameters:
         app.dms_storage_dir: '%kernel.cache_dir%/dms-documents'
+        app.catalog_storage_dir: '%kernel.cache_dir%/catalog-images'

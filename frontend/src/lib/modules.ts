@@ -5,9 +5,9 @@ import { apiRequest } from "./api";
 
 export type ModuleKey =
   | "clients" | "news" | "sales_pipeline" | "projects" | "time_tracking" | "project_operations" | "sales" | "inventory"
-  | "invoices" | "accounting" | "bank" | "organization_structure" | "document_management" | "construction" | "subcontracting" | "estimating" | "equipment" | "site_safety_quality" | "drawings" | "planning" | "ecommerce";
+  | "invoices" | "accounting" | "bank" | "organization_structure" | "document_management" | "construction" | "subcontracting" | "estimating" | "equipment" | "site_safety_quality" | "drawings" | "planning" | "ecommerce" | "promotions" | "payments" | "fulfilment";
 
-export type SettingDefinition = { label: string; type: "int" | "bool"; min?: number; max?: number; default: number | boolean };
+export type SettingDefinition = { label: string; type: "int" | "bool" | "text"; min?: number; max?: number; hint?: string; default: number | boolean | string; options?: Record<string, string> };
 
 export type ModuleState = {
   key: ModuleKey;
@@ -18,7 +18,7 @@ export type ModuleState = {
   enabled: boolean;
   available: boolean;
   allowed_roles: string[];
-  settings: Record<string, number | boolean>;
+  settings: Record<string, number | boolean | string>;
   settings_schema: Record<string, SettingDefinition>;
   updated_at: string | null;
   updated_by: string | null;
@@ -46,6 +46,7 @@ export const sectionModules: Record<string, ModuleKey[]> = {
   Estimating: ["estimating"],
   Equipment: ["equipment"],
   "E-commerce": ["ecommerce"],
+  Fulfilment: ["fulfilment"],
   Tasks: ["projects"],
   Timesheet: ["time_tracking"],
   "Time Report": ["time_tracking"],
@@ -81,7 +82,7 @@ export const activeProfiles = ref<string[] | null>(null);
 export const profileExperience = ref<ProfileExperience | null>(null);
 
 /** Sidebar sections in their default order; Dashboard always comes first and Settings last. */
-export const allSections = ["Dashboard", "News", "Clients", "Deals", "Projects", "Project Management", "Construction", "Estimating", "Equipment", "E-commerce", "Tasks", "Timesheet", "Time Report", "Sales", "Inventory", "Operations", "Invoices", "Finance", "Bank", "Documents", "Organization", "Settings"];
+export const allSections = ["Dashboard", "News", "Clients", "Deals", "Projects", "Project Management", "Construction", "Estimating", "Equipment", "E-commerce", "Fulfilment", "Tasks", "Timesheet", "Time Report", "Sales", "Inventory", "Operations", "Invoices", "Finance", "Bank", "Documents", "Organization", "Settings"];
 
 /** Default wording of the words a business profile may change. */
 const defaultTerms: Record<string, string> = { client: "Client", clients: "Clients", deal: "Deal", deals: "Deals" };
@@ -159,4 +160,9 @@ export function presetDiff(presetModules: ModuleKey[], states: ModuleState[]): {
     on: states.filter((state) => !state.enabled && presetModules.includes(state.key)).map((state) => state.label),
     off: states.filter((state) => state.enabled && !presetModules.includes(state.key)).map((state) => state.label),
   };
+}
+
+/** A module setting as the API reports it now (defaults filled in), or undefined when modules are not loaded. */
+export function moduleSetting(key: ModuleKey, name: string, states: ModuleState[] | null = moduleStates.value): number | boolean | string | undefined {
+  return states?.find((state) => state.key === key)?.settings[name];
 }

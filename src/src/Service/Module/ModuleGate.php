@@ -59,14 +59,14 @@ final class ModuleGate implements ResetInterface
         return in_array('ROLE_ADMIN', $roles, true) || array_intersect($allowed, $roles) !== [];
     }
 
-    public function setting(string $key, string $name): int|bool
+    public function setting(string $key, string $name): int|bool|string
     {
         $definition = ModuleCatalog::SETTINGS[$key][$name] ?? throw new \InvalidArgumentException(sprintf('Unknown setting "%s.%s".', $key, $name));
 
         return ($this->load()[$key] ?? null)?->getSettings()[$name] ?? $definition['default'];
     }
 
-    /** @return array<string, int|bool> every setting of the module, defaults filled in */
+    /** @return array<string, int|bool|string> every setting of the module, defaults filled in */
     public function settings(string $key): array
     {
         $values = [];

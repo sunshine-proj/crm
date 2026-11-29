@@ -31,8 +31,8 @@ final class ModuleFlowTest extends ApiTestCase
     {
         self::assertSame(200, $this->callAs('user', 'GET', '/api/settings/modules'));
         $modules = array_column($this->json()['modules'], null, 'key');
-        self::assertCount(21, $modules);
-        $later = ['construction', 'subcontracting', 'estimating', 'equipment', 'site_safety_quality', 'drawings', 'planning', 'ecommerce'];
+        self::assertCount(24, $modules);
+        $later = ['construction', 'subcontracting', 'estimating', 'equipment', 'site_safety_quality', 'drawings', 'planning', 'ecommerce', 'fulfilment', 'payments', 'promotions'];
         foreach ($modules as $key => $module) {
             $on = !in_array($key, $later, true);
             self::assertSame([$on, $on], [$module['enabled'], $module['available']], $key.' default state');

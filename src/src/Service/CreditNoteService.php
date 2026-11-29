@@ -106,7 +106,11 @@ final class CreditNoteService
         if ($result['gross_minor'] > $this->settlement->balanceDueMinor($invoice)) {
             throw new \DomainException('The credit exceeds the balance still owed. Refunding amounts already received is not supported.');
         }
-        $roles = ['accounts_receivable', 'revenue'];
+        // Revenue is reversed on the account the invoice posted it to (an online channel may have its own, and an order
+        // of gift cards booked a liability).
+        $onlineOrder = $invoice->getSalesOrder() !== null ? $this->entityManager->getRepository(\App\Entity\OnlineOrder::class)->findOneBy(['salesOrder' => $invoice->getSalesOrder()]) : null;
+        $revenueRole = $onlineOrder?->isGiftCardSale() ? 'gift_card_liability' : 'revenue';
+        $roles = ['accounts_receivable', $revenueRole];
         if ($result['tax_minor'] > 0) {
             $roles[] = 'tax_payable';
         }
@@ -119,7 +123,8 @@ final class CreditNoteService
         $this->entityManager->flush();
 
         $label = 'Credit note '.$note->getCreditNoteNumber().' for invoice '.$invoice->getInvoiceNumber();
-        $lines = [['role' => 'revenue', 'debit_minor' => $note->getNetMinor(), 'credit_minor' => 0, 'memo' => $label]];
+        $channelRevenue = $revenueRole === 'revenue' ? $onlineOrder?->getChannel()->getRevenueAccount() : null;
+        $lines = [['role' => $revenueRole, 'debit_minor' => $note->getNetMinor(), 'credit_minor' => 0, 'memo' => $label] + ($channelRevenue !== null ? ['account' => $channelRevenue] : [])];
         if ($note->getTaxMinor() > 0) {
             $lines[] = ['role' => 'tax_payable', 'debit_minor' => $note->getTaxMinor(), 'credit_minor' => 0, 'memo' => $label];
         }

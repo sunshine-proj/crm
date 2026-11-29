@@ -41,6 +41,12 @@ final class LedgerReconciliationService
         'construction_retention_release' => 'retention_release_invoice',
         'subcontract_retention' => 'subcontract_retention',
         'construction_revenue_recognition' => 'revenue_recognition',
+        'payment_refund' => 'payment_refund',
+        'provider_payout' => 'provider_payout',
+        'payment_chargeback' => 'payment_chargeback',
+        'gift_card_issue' => 'gift_card',
+        'gift_card_expiry' => 'gift_card_expiry',
+        'gift_card_void' => 'gift_card_void',
     ];
 
     /** @var array<string, string> valuation kind => posting source type */
@@ -70,6 +76,7 @@ final class LedgerReconciliationService
         private readonly \App\Repository\RetentionReleaseRepository $releaseRepository,
         private readonly \App\Repository\SubcontractClaimRepository $claimRepository,
         private readonly \App\Repository\RevenueRecognitionEntryRepository $recognitionRepository,
+        private readonly \Doctrine\ORM\EntityManagerInterface $entityManager,
     ) {
     }
 
@@ -119,7 +126,8 @@ final class LedgerReconciliationService
         }
 
         $mappings = $this->postingService->accountMappings();
-        $arSub = $this->subledgerTotal($sources, ['invoice_issue'], ['customer_receipt', 'credit_note']);
+        // Refunds of settled online payments put the money back on the customer's balance until a credit note.
+        $arSub = $this->subledgerTotal($sources, ['invoice_issue', 'payment_refund'], ['customer_receipt', 'credit_note']);
         $apSub = $this->subledgerTotal($sources, ['vendor_bill'], ['vendor_payment']);
         $arLedger = $this->controlBalance($entries, $mappings['accounts_receivable'] ?? null, true);
         $apLedger = $this->controlBalance($entries, $mappings['accounts_payable'] ?? null, false);
@@ -231,8 +239,43 @@ final class LedgerReconciliationService
         if ($this->constructionLedger->isActive()) {
             $this->collectConstructionSources($currency, $add);
         }
+        $this->collectPaymentSources($currency, $add);
 
         return $sources;
+    }
+
+    /**
+     * Online payment postings (PaymentService, PayoutService, GiftCards): refunds and chargebacks of settled payments,
+     * payouts, gift cards sold by hand, expired and cancelled ones.
+     */
+    private function collectPaymentSources(string $currency, callable $add): void
+    {
+        foreach ($this->entityManager->getRepository(\App\Entity\GiftCard::class)->findBy(['currency' => $currency, 'origin' => 'manual']) as $card) {
+            $add('gift_card_issue', (int) $card->getId(), '…'.$card->getLastFour(), $card->getInitialMinor());
+        }
+        foreach ($this->entityManager->getRepository(\App\Entity\GiftCardTransaction::class)->findBy(['type' => ['expire', 'void']]) as $transaction) {
+            $card = $transaction->getCard();
+            if ($card->getCurrency() === $currency && ($transaction->getType() === 'expire' || $card->getOrigin() === 'manual')) {
+                $add($transaction->getType() === 'expire' ? 'gift_card_expiry' : 'gift_card_void', (int) $transaction->getId(), '…'.$card->getLastFour(), -$transaction->getAmountMinor());
+            }
+        }
+        foreach ($this->entityManager->getRepository(\App\Entity\PaymentRefund::class)->findBy(['status' => 'completed']) as $refund) {
+            $payment = $refund->getPayment();
+            if ($payment->getCurrency() === $currency && $payment->getSettledPayment() !== null && $refund->getCompletedAt() !== null) {
+                $add('payment_refund', (int) $refund->getId(), $payment->getProviderReference(), $refund->getAmountMinor());
+            }
+        }
+        foreach ($this->entityManager->getRepository(\App\Entity\Payout::class)->findBy(['currency' => $currency]) as $payout) {
+            $debits = array_sum(array_column(\App\Service\Payments\PayoutService::postingLines($payout), 'debit_minor'));
+            if ($debits > 0) {
+                $add('provider_payout', (int) $payout->getId(), $payout->getProviderReference(), $debits);
+            }
+        }
+        foreach ($this->entityManager->getRepository(\App\Entity\PaymentDispute::class)->findBy(['status' => 'lost']) as $dispute) {
+            if ($dispute->getPayment()->getCurrency() === $currency && $dispute->getPayment()->getSettledPayment() !== null) {
+                $add('payment_chargeback', (int) $dispute->getId(), $dispute->getProviderReference(), $dispute->getAmountMinor());
+            }
+        }
     }
 
     /** Construction postings expected once its accounts are mapped (see ConstructionLedger). */

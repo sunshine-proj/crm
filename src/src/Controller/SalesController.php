@@ -50,6 +50,10 @@ final class SalesController extends AbstractController
         private readonly InvoiceTaxService $tax,
         private readonly DocumentNumbering $numbering,
         private readonly InvoiceSettlement $settlement,
+        private readonly \App\Service\Catalog\StockUnits $stockUnits,
+        private readonly \App\Repository\OnlineOrderRepository $onlineOrders,
+        private readonly \App\Service\Ecommerce\OnlineOrderInvoicing $onlineInvoicing,
+        private readonly \App\Service\Sales\ShipmentRecorder $shipmentRecorder,
     ) {
     }
 
@@ -195,52 +199,13 @@ final class SalesController extends AbstractController
         } catch (\InvalidArgumentException) {
             return $this->json(['error' => 'Shipment date must use YYYY-MM-DD.'], JsonResponse::HTTP_BAD_REQUEST);
         }
-        $ordered = [];
-        foreach ($order->getItems() as $line) {
-            $ordered[$line['product_id']] = ($ordered[$line['product_id']] ?? 0) + $line['quantity'];
+        try {
+            $shipment = $this->shipmentRecorder->record($order, $input->items, $shippedAt, $input->reference !== null ? trim($input->reference) : null, $this->getUser()?->getUserIdentifier() ?? 'unknown');
+        } catch (\InvalidArgumentException $exception) {
+            return $this->json(['error' => $exception->getMessage()], JsonResponse::HTTP_BAD_REQUEST);
+        } catch (\DomainException $exception) {
+            return $this->json(['error' => $exception->getMessage()], JsonResponse::HTTP_CONFLICT);
         }
-        $shipped = [];
-        foreach ($this->shipmentRepository->findForOrder($id) as $shipment) {
-            foreach ($shipment->getItems() as $line) {
-                $shipped[$line['product_id']] = ($shipped[$line['product_id']] ?? 0) + $line['quantity'];
-            }
-        }
-        $lines = [];
-        $seen = [];
-        foreach ($input->items as $line) {
-            $productId = $line['product_id'] ?? null;
-            $quantity = $line['quantity'] ?? null;
-            if (!is_int($productId) || !is_int($quantity) || $quantity < 1 || isset($seen[$productId]) || !isset($ordered[$productId])) {
-                return $this->json(['error' => 'Shipment lines require unique order product ids and positive integer quantities.'], JsonResponse::HTTP_BAD_REQUEST);
-            }
-            if ($quantity > $ordered[$productId] - ($shipped[$productId] ?? 0)) {
-                return $this->json(['error' => 'Shipment quantity exceeds the unshipped order quantity.'], JsonResponse::HTTP_CONFLICT);
-            }
-            $description = '';
-            foreach ($order->getItems() as $orderLine) {
-                if ($orderLine['product_id'] === $productId) {
-                    $description = $orderLine['description'];
-                    break;
-                }
-            }
-            $lines[] = ['product_id' => $productId, 'description' => $description, 'quantity' => $quantity];
-            $shipped[$productId] = ($shipped[$productId] ?? 0) + $quantity;
-            $seen[$productId] = true;
-        }
-        if ($lines === []) {
-            return $this->json(['error' => 'At least one shipment line is required.'], JsonResponse::HTTP_BAD_REQUEST);
-        }
-        $shipment = new Shipment($order, $lines, $shippedAt, $input->reference !== null ? trim($input->reference) : null);
-        $this->entityManager->persist($shipment);
-        $orderComplete = true;
-        foreach ($ordered as $productId => $quantity) {
-            if (($shipped[$productId] ?? 0) < $quantity) {
-                $orderComplete = false;
-                break;
-            }
-        }
-        $order->setStatus($orderComplete ? 'shipped' : 'partially_shipped');
-        $this->entityManager->flush();
 
         return $this->json($this->serializeShipment($shipment), JsonResponse::HTTP_CREATED);
     }
@@ -259,6 +224,7 @@ final class SalesController extends AbstractController
         if ($order->getStatus() !== 'shipped') {
             return $this->json(['error' => 'A sales order must be fully shipped before invoicing.'], JsonResponse::HTTP_CONFLICT);
         }
+        $online = $this->onlineOrders->findOneBy(['salesOrder' => $order]);
         try {
             if ($input->invoice_date === null) {
                 throw new \InvalidArgumentException();
@@ -270,6 +236,16 @@ final class SalesController extends AbstractController
         }
         if ($dueDate !== null && $dueDate < $invoiceDate) {
             return $this->json(['error' => 'Due date must be on or after the invoice date.'], JsonResponse::HTTP_BAD_REQUEST);
+        }
+        if ($online !== null) {
+            // Online orders are invoiced from the totals fixed at import, never recalculated.
+            try {
+                $invoice = $this->entityManager->wrapInTransaction(fn () => $this->onlineInvoicing->create($online, $invoiceDate, $dueDate));
+            } catch (\App\Service\Ecommerce\EcommerceRefused $refused) {
+                return $this->json(['error' => $refused->getMessage()], $refused->getStatus());
+            }
+
+            return $this->json($this->serializeInvoice($invoice), JsonResponse::HTTP_CREATED);
         }
 
         $invoiceItems = array_map(fn (array $line): array => [
@@ -434,6 +410,11 @@ final class SalesController extends AbstractController
                 return ['error' => 'Quote total is too large.'];
             }
             $total += $lineTotal;
+            try {
+                $bundle = $this->stockUnits->snapshot($product);
+            } catch (\InvalidArgumentException $exception) {
+                return ['error' => $exception->getMessage()];
+            }
             $items[] = [
                 'product_id' => $productId,
                 'sku' => $product->getSku(),
@@ -441,7 +422,7 @@ final class SalesController extends AbstractController
                 'quantity' => $quantity,
                 'unit_price_minor' => $product->getUnitPriceMinor(),
                 'line_total_minor' => $lineTotal,
-            ];
+            ] + $bundle;
             $seen[$productId] = true;
         }
         if ($total < 1) {
@@ -470,6 +451,9 @@ final class SalesController extends AbstractController
             'currency' => $product->getCurrency(),
             'unit_price' => $this->money->formatMinor($product->getUnitPriceMinor()),
             'active' => $product->isActive(),
+            'kind' => $product->getKind(),
+            'barcode' => $product->getBarcode(),
+            'catalog_item_id' => $product->getCatalogItem()?->getId(),
         ];
     }
 
@@ -514,6 +498,9 @@ final class SalesController extends AbstractController
             'reference' => $shipment->getReference(),
             'items' => $shipment->getItems(),
             'shipped_at' => $shipment->getShippedAt()->format('Y-m-d'),
+            'carrier' => $shipment->getCarrier(),
+            'tracking_number' => $shipment->getTrackingNumber(),
+            'tracking_url' => $shipment->getTrackingUrl(),
         ];
     }
 

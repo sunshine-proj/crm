@@ -11,6 +11,7 @@ use App\Repository\OnlineOrderRepository;
 use App\Repository\ProductRepository;
 use App\Repository\StockMovementRepository;
 use App\Repository\StockReservationRepository;
+use App\Service\Catalog\StockUnits;
 use App\Service\Module\ModuleGate;
 use App\Service\StockLedger;
 use Doctrine\DBAL\LockMode;
@@ -30,6 +31,8 @@ final class StockReservations
         private readonly OnlineOrderRepository $orders,
         private readonly ProductRepository $products,
         private readonly ModuleGate $modules,
+        private readonly StockUnits $units,
+        private readonly \App\Repository\ChannelWarehouseRepository $channelWarehouses,
         private readonly EntityManagerInterface $entityManager,
     ) {
     }
@@ -48,33 +51,79 @@ final class StockReservations
         return $this->stock->onHand($product, $warehouse) - $this->reserved($product, $warehouse);
     }
 
+    /** @return list<Warehouse> the channel's main warehouse, then its further active warehouses by priority */
+    public function warehousesOf(\App\Entity\SalesChannel $channel): array
+    {
+        $warehouses = [$channel->getWarehouse()];
+        foreach ($this->channelWarehouses->findBy(['channel' => $channel], ['priority' => 'ASC', 'id' => 'ASC']) as $extra) {
+            if ($extra->getWarehouse()->isActive()) {
+                $warehouses[] = $extra->getWarehouse();
+            }
+        }
+
+        return $warehouses;
+    }
+
+    /** Sellable stock of the product over every warehouse of the channel. */
+    public function sellableOnChannel(Product $product, \App\Entity\SalesChannel $channel): int
+    {
+        return array_sum(array_map(fn (Warehouse $warehouse): int => max(0, $this->sellable($product, $warehouse)), $this->warehousesOf($channel)));
+    }
+
+    /** @return array<int, int> quantity this order holds in the warehouse per product id */
+    public function heldIn(OnlineOrder $order, Warehouse $warehouse): array
+    {
+        $held = [];
+        foreach ($this->reservations->findBy(['order' => $order, 'status' => 'active', 'warehouse' => $warehouse]) as $reservation) {
+            $id = (int) $reservation->getProduct()->getId();
+            $held[$id] = ($held[$id] ?? 0) + $reservation->getQuantity();
+        }
+
+        return $held;
+    }
+
     /**
      * Reserves what the open order still needs in its channel's warehouse, as far as stock allows. With $hold false it
      * only works out what could be reserved and what is short, under the same lock, without holding anything. Must run
      * inside a transaction.
      *
-     * @return array{reserved: array<int, int>, short: array<int, int>} quantities by product id
+     * Stock is taken from the channel's warehouses in priority order: the main warehouse first.
+     *
+     * @return array{reserved: array<int, int>, short: array<int, int>, by_warehouse: array<string, array<int, int>>} quantities by product id
      */
     public function reserve(OnlineOrder $order, bool $hold = true): array
     {
-        $warehouse = $order->getChannel()->getWarehouse();
-        $this->entityManager->lock($warehouse, LockMode::PESSIMISTIC_WRITE);
-        $result = ['reserved' => [], 'short' => []];
+        $warehouses = $this->warehousesOf($order->getChannel());
+        // Lock in id order so that channels with different priorities never wait for each other in a circle.
+        $byId = $warehouses;
+        usort($byId, static fn (Warehouse $a, Warehouse $b): int => $a->getId() <=> $b->getId());
+        foreach ($byId as $warehouse) {
+            $this->entityManager->lock($warehouse, LockMode::PESSIMISTIC_WRITE);
+        }
+        $result = ['reserved' => [], 'short' => [], 'by_warehouse' => []];
         foreach ($this->outstanding($order) as $productId => $needed) {
             $product = $this->products->find($productId);
             if ($product === null || $needed < 1) {
                 continue;
             }
-            $free = max(0, $this->stock->onHand($product, $warehouse) - $this->reservations->reservedQuantity($productId, (int) $warehouse->getId()));
-            $take = min($needed, $free);
-            if ($take > 0) {
-                if ($hold) {
-                    $this->entityManager->persist(new StockReservation($order, $product, $warehouse, $take));
+            $left = $needed;
+            foreach ($warehouses as $warehouse) {
+                $free = max(0, $this->stock->onHand($product, $warehouse) - $this->reservations->reservedQuantity($productId, (int) $warehouse->getId()));
+                $take = min($left, $free);
+                if ($take > 0) {
+                    if ($hold) {
+                        $this->entityManager->persist(new StockReservation($order, $product, $warehouse, $take));
+                    }
+                    $result['reserved'][$productId] = ($result['reserved'][$productId] ?? 0) + $take;
+                    $result['by_warehouse'][$warehouse->getCode()][$productId] = $take;
+                    $left -= $take;
                 }
-                $result['reserved'][$productId] = $take;
+                if ($left === 0) {
+                    break;
+                }
             }
-            if ($needed > $take) {
-                $result['short'][$productId] = $needed - $take;
+            if ($left > 0) {
+                $result['short'][$productId] = $left;
             }
         }
         $this->entityManager->flush();
@@ -161,10 +210,10 @@ final class StockReservations
         }
         $held = $this->reservations->findBy(['order' => $order, 'status' => 'active'], ['id' => 'ASC']);
         usort($held, static fn (StockReservation $a, StockReservation $b): int => ($b->getWarehouse()->getId() === $warehouse->getId()) <=> ($a->getWarehouse()->getId() === $warehouse->getId()));
-        foreach ($shipment->getItems() as $line) {
-            $left = $line['quantity'];
+        foreach ($this->units->expand($shipment->getItems()) as $productId => $quantity) {
+            $left = $quantity;
             foreach ($held as $reservation) {
-                if ($left > 0 && $reservation->getProduct()->getId() === $line['product_id']) {
+                if ($left > 0 && $reservation->getProduct()->getId() === $productId) {
                     $left -= $reservation->consume($left);
                 }
             }
@@ -186,7 +235,8 @@ final class StockReservations
     }
 
     /**
-     * Quantity per product not yet dispatched and not held: what the order still waits for.
+     * Stock quantity per product not yet dispatched and not held: what the order still waits for. Bundles count as
+     * their components; digital goods need no stock.
      *
      * @return array<int, int>
      */
@@ -195,10 +245,7 @@ final class StockReservations
         if ($order->isCancelled()) {
             return [];
         }
-        $needed = [];
-        foreach ($order->getSalesOrder()->getItems() as $line) {
-            $needed[$line['product_id']] = ($needed[$line['product_id']] ?? 0) + $line['quantity'];
-        }
+        $needed = $this->units->expand($order->getSalesOrder()->getItems());
         foreach ($this->dispatched($order) as $productId => $quantity) {
             $needed[$productId] = ($needed[$productId] ?? 0) - $quantity;
         }
@@ -217,8 +264,8 @@ final class StockReservations
             if (!$this->movements->hasSource('sales_shipment', (int) $shipment->getId())) {
                 continue;
             }
-            foreach ($shipment->getItems() as $line) {
-                $dispatched[$line['product_id']] = ($dispatched[$line['product_id']] ?? 0) + $line['quantity'];
+            foreach ($this->units->expand($shipment->getItems()) as $productId => $quantity) {
+                $dispatched[$productId] = ($dispatched[$productId] ?? 0) + $quantity;
             }
         }
 

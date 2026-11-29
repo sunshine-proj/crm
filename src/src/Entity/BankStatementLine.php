@@ -16,6 +16,8 @@ class BankStatementLine
 {
     public const CUSTOMER_PAYMENT = 'customer_payment';
     public const VENDOR_PAYMENT = 'vendor_payment';
+    /** A payment provider payout (money in), see PayoutService. */
+    public const PROVIDER_PAYOUT = 'provider_payout';
     public const IGNORED = 'ignored';
 
     #[ORM\Id]
@@ -85,13 +87,14 @@ class BankStatementLine
 
     public function matchTo(string $type, int $id, string $actor): static
     {
-        if (!in_array($type, [self::CUSTOMER_PAYMENT, self::VENDOR_PAYMENT], true)) {
+        if (!in_array($type, [self::CUSTOMER_PAYMENT, self::VENDOR_PAYMENT, self::PROVIDER_PAYOUT], true)) {
             throw new \InvalidArgumentException('Unsupported match type.');
         }
         if ($this->matchType !== null) {
             throw new \DomainException('This statement line is already matched or ignored.');
         }
-        if (($type === self::CUSTOMER_PAYMENT) !== ($this->amountMinor > 0)) {
+        // A provider payout can go either way: a negative payout is the provider taking money from the bank.
+        if ($type !== self::PROVIDER_PAYOUT && ($type === self::CUSTOMER_PAYMENT) !== ($this->amountMinor > 0)) {
             throw new \DomainException('Money in matches a customer receipt; money out matches a vendor payment.');
         }
         $this->matchType = $type;

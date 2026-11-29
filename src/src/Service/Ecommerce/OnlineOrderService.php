@@ -5,6 +5,7 @@ namespace App\Service\Ecommerce;
 use App\Entity\ChannelListing;
 use App\Entity\OnlineOrder;
 use App\Entity\OnlineOrderEvent;
+use App\Entity\PostalAddress;
 use App\Entity\Product;
 use App\Entity\SalesChannel;
 use App\Entity\SalesDocument;
@@ -25,12 +26,16 @@ use Symfony\Component\DependencyInjection\Attribute\Autowire;
  * the channel's client account, so shipping, dispatch and invoicing use the existing sales and inventory flows. A
  * channel without backorders refuses an order its warehouse cannot cover. Stock is reserved on import, or on payment
  * when the module's `reserve_on_payment` setting is on. Every step is written to the order's timeline.
+ *
+ * Gift cards (products of kind gift_card) are sold in an order of their own, without shipping or discount and without
+ * VAT (TaxTreatment::voucher()); the cards are issued when the order is paid and cancelled with it.
  */
 final class OnlineOrderService
 {
     private const MAX_LINES = 200;
     private const MAX_QUANTITY = 100_000;
-    private const MAX_TOTAL_MINOR = 1_000_000_000_000;
+    /** 10 million in the order currency: keeps every proportional share inside integer range. */
+    private const MAX_TOTAL_MINOR = 1_000_000_000;
 
     public function __construct(
         private readonly OnlineOrderRepository $orders,
@@ -39,17 +44,33 @@ final class OnlineOrderService
         private readonly StockReservations $reservations,
         private readonly InvoiceMoney $money,
         private readonly ModuleGate $modules,
+        private readonly \App\Service\Catalog\StockUnits $units,
+        private readonly \App\Service\Customer\CustomerService $customers,
+        private readonly TaxTreatment $tax,
+        private readonly OrderTotals $totals,
+        private readonly OnlineOrderInvoicing $invoicing,
+        private readonly \App\Service\Promotion\PromotionEngine $promotions,
+        private readonly EcommerceEvents $events,
+        private readonly \App\Service\Payments\GiftCards $giftCards,
         private readonly EntityManagerInterface $entityManager,
         #[Autowire(service: 'monolog.logger.audit')] private readonly LoggerInterface $auditLogger,
     ) {
     }
 
     /**
-     * @param array<string, mixed> $input external_order_id, placed_at, customer {name, email}, shipping_address,
-     *                                    lines [{sku|product_id, quantity, unit_price?}], payment {reference}?
+     * The customer is found by email or created as a guest; a customer linked to a business client (B2B account)
+     * bills that client, everyone else the channel's client account. Addresses may be structured (name, line1,
+     * postal_code, city, country, ...) or, for the shipping address, free text.
+     *
+     * Prices are as charged on the channel (net, or tax-inclusive when the channel's prices include tax). The VAT
+     * treatment follows the destination and the buyer (TaxTreatment); the totals are fixed at import (OrderTotals).
+     *
+     * @param array<string, mixed> $input external_order_id, placed_at, customer {name, email, phone, marketing_consent},
+     *                                    shipping_address, billing_address, lines [{sku|product_id, quantity, unit_price?}],
+     *                                    shipping {amount}?, discount {amount, code?}?, payment {reference}?
      * @return array{order: OnlineOrder, created: bool}
      */
-    public function import(SalesChannel $channel, array $input, string $actor): array
+    public function import(SalesChannel $channel, array $input, string $actor, string $consentSource = 'channel_import'): array
     {
         if (!$channel->isActive()) {
             throw new EcommerceRefused('The channel is inactive; activate it before importing its orders.');
@@ -59,31 +80,86 @@ final class OnlineOrderService
         if ($existing !== null) {
             return ['order' => $existing, 'created' => false];
         }
-        [$items, $total] = $this->lines($channel, $input['lines'] ?? null);
+        [$items, $goods] = $this->lines($channel, $input['lines'] ?? null);
+        $shippingMinor = $this->amount($input['shipping']['amount'] ?? null, 'shipping charge');
+        $giftCardLines = count(array_filter($items, fn (array $line): bool => (bool) $this->products->find($line['product_id'])?->isGiftCard()));
+        // A channel that applied its own discount sends the amount; otherwise promotions are worked out here.
+        $channelDiscount = is_array($input['discount'] ?? null) && ($input['discount']['amount'] ?? null) !== null;
+        $discountMinor = $this->amount($input['discount']['amount'] ?? null, 'discount');
+        $promotionCode = is_string($input['promotion_code'] ?? null) && trim($input['promotion_code']) !== '' ? $input['promotion_code'] : null;
+        if ($channelDiscount && $promotionCode !== null) {
+            throw EcommerceRefused::invalid('Send either the discount the channel applied or a promotion code, not both.');
+        }
         $placedAt = $this->moment($input['placed_at'] ?? null);
         $customer = is_array($input['customer'] ?? null) ? $input['customer'] : [];
         $payment = is_array($input['payment'] ?? null) ? $input['payment'] : null;
+        $shipping = is_array($input['shipping_address'] ?? null) ? EcommerceRefused::guard(static fn (): PostalAddress => PostalAddress::fromArray($input['shipping_address'], 'shipping address')) : null;
+        $billing = is_array($input['billing_address'] ?? null) ? EcommerceRefused::guard(static fn (): PostalAddress => PostalAddress::fromArray($input['billing_address'], 'billing address')) : null;
+        $shippingText = $shipping?->format() ?? (is_string($input['shipping_address'] ?? null) ? $input['shipping_address'] : '');
+        $discountCode = is_string($input['discount']['code'] ?? null) ? mb_substr(trim($input['discount']['code']), 0, 64) : null;
+        $giftCardSale = $giftCardLines > 0;
+        if ($giftCardSale) {
+            if (!$this->giftCards->isEnabled()) {
+                throw new EcommerceRefused('Gift cards are not sold; turn them on in the payments module settings.');
+            }
+            if ($giftCardLines < count($items)) {
+                throw EcommerceRefused::invalid('Gift cards are sold in an order of their own, without other products.');
+            }
+            if ($shippingMinor > 0 || $discountMinor > 0 || $promotionCode !== null) {
+                throw EcommerceRefused::invalid('A gift card order has no shipping charge and no discount.');
+            }
+            if (in_array(0, array_column($items, 'unit_price_minor'), true)) {
+                throw EcommerceRefused::invalid('A gift card is sold at its value, which must be positive.');
+            }
+        }
 
         try {
-            $order = $this->entityManager->wrapInTransaction(function () use ($channel, $externalId, $items, $total, $placedAt, $customer, $input, $payment, $actor): OnlineOrder {
-                $salesOrder = new SalesDocument('sales_order', $channel->getClient(), $channel->getCurrency(), $items, $total);
-                $order = EcommerceRefused::guard(static fn (): OnlineOrder => new OnlineOrder($channel, $externalId, $salesOrder, (string) ($customer['name'] ?? ''), (string) ($customer['email'] ?? ''), is_string($input['shipping_address'] ?? null) ? $input['shipping_address'] : '', $placedAt));
+            $order = $this->entityManager->wrapInTransaction(function () use ($channel, $externalId, $items, $goods, $shippingMinor, $discountMinor, $discountCode, $channelDiscount, $promotionCode, $placedAt, $customer, $shipping, $billing, $shippingText, $payment, $actor, $consentSource, $giftCardSale): OnlineOrder {
+                $buyer = $this->customers->forOrder($customer, $consentSource, $actor);
+                $promotion = null;
+                if (!$giftCardSale && !$channelDiscount && ($promotionCode !== null || ($channel->getKind() === 'own_webshop' && $this->promotions->isEnabled()))) {
+                    $promotion = $this->promotions->evaluate($channel, array_map(static fn (array $line): array => ['product_id' => $line['product_id'], 'quantity' => $line['quantity'], 'unit_price_minor' => $line['unit_price_minor']], $items), $promotionCode, $buyer, new \DateTimeImmutable());
+                    [$discountMinor, $discountCode] = [$promotion['discount_minor'], $promotion['code']];
+                    if ($promotion['free_shipping']) {
+                        $shippingMinor = 0;
+                    }
+                }
+                $business = $buyer->getClient();
+                $treatment = $giftCardSale ? $this->tax->voucher() : $this->tax->decide($shipping?->country, $business?->getVatNumber(), $business?->getCountryCode(), $channel->getCurrency(), $goods);
+                $totals = $this->totals->calculate(array_column($items, 'line_total_minor'), $discountMinor, $shippingMinor, $channel->pricesIncludeTax(), $treatment) + ['discount_code' => $discountCode];
+                foreach ($totals['lines'] as $index => $line) {
+                    // The sales order carries the goods net of discount and tax, like any other sales order.
+                    $items[$index]['discount_minor'] = $line['discount_minor'];
+                    $items[$index]['line_total_minor'] = $line['net_minor'];
+                }
+                $salesOrder = new SalesDocument('sales_order', $business ?? $channel->getClient(), $channel->getCurrency(), $items, array_sum(array_column($totals['lines'], 'net_minor')));
+                $order = EcommerceRefused::guard(static fn (): OnlineOrder => new OnlineOrder($channel, $externalId, $salesOrder, (string) ($customer['name'] ?? ''), (string) ($customer['email'] ?? ''), $shippingText, $placedAt));
+                $order->address($buyer, $shipping, $billing);
+                $order->applyTotals($totals);
                 $this->entityManager->persist($salesOrder);
                 $this->entityManager->persist($order);
                 $this->entityManager->flush();
-                $salesOrder->setDocumentNumber(sprintf('SO-%s-%06d', (new \DateTimeImmutable())->format('Y'), $salesOrder->getId()));
-                $this->event($order, 'imported', sprintf('Order %s imported from %s: %d line(s), %s %s.', $externalId, $channel->getName(), count($items), $this->money->formatMinor($total), $channel->getCurrency()), $actor);
+                $prefix = (string) $this->modules->setting('ecommerce', 'order_number_prefix');
+                $salesOrder->setDocumentNumber(sprintf('%s-%s-%06d', $prefix === '' ? 'SO' : $prefix, (new \DateTimeImmutable())->format('Y'), $salesOrder->getId()));
+                $this->event($order, 'imported', sprintf('Order %s imported from %s: %d line(s), %s %s (%s).', $externalId, $channel->getName(), count($items), $this->money->formatMinor($order->getTotalMinor()), $channel->getCurrency(), $totals['note']), $actor);
+                if ($promotion !== null && $promotion['applied'] !== []) {
+                    $this->promotions->redeem($promotion['applied'], $order, $buyer);
+                    $this->event($order, 'promotion', 'Promotions: '.implode(', ', array_map(fn (array $applied): string => sprintf('%s (%s)', $applied['promotion']->getCode() ?? $applied['promotion']->getName(), $applied['promotion']->getKind() === 'free_shipping' ? 'free shipping' : '−'.$this->money->formatMinor($applied['amount_minor'])), $promotion['applied'])).'.', $actor);
+                }
                 $hold = $payment !== null || !$this->reservesOnPayment();
                 $this->allocateInside($order, $actor, $hold, !$channel->allowsBackorders());
                 if ($payment !== null) {
                     $this->payInside($order, $payment['reference'] ?? null, $payment['paid_at'] ?? null, $actor, false);
                 }
                 $this->entityManager->flush();
+                if ($payment !== null) {
+                    $this->invoicing->automatically($order, OnlineOrderInvoicing::ON_PAYMENT, $actor, $this);
+                }
 
                 return $order;
             });
         } catch (UniqueConstraintViolationException) {
-            throw new EcommerceRefused('This order was imported at the same moment by another request; import it again to get it.');
+            throw new EcommerceRefused('Another request stored this order or its customer at the same moment; import it again.');
         }
         $this->auditLogger->info('Online order imported.', ['online_order_id' => $order->getId(), 'channel' => $channel->getCode(), 'external_order_id' => $externalId, 'actor' => $actor]);
 
@@ -96,6 +172,8 @@ final class OnlineOrderService
         $this->entityManager->wrapInTransaction(function () use ($order, $reference, $paidAt, $actor): void {
             $this->lockOrder($order);
             $this->payInside($order, $reference, $paidAt, $actor, true);
+            $this->entityManager->flush();
+            $this->invoicing->automatically($order, OnlineOrderInvoicing::ON_PAYMENT, $actor, $this);
             $this->entityManager->flush();
         });
 
@@ -164,7 +242,19 @@ final class OnlineOrderService
     public function cancel(OnlineOrder $order, mixed $reason, string $actor): OnlineOrder
     {
         $this->entityManager->wrapInTransaction(function () use ($order, $reason, $actor): void {
+            $invoice = $this->invoicing->existing($order);
+            if ($invoice !== null && $invoice->getStatus() !== 'draft') {
+                throw new EcommerceRefused('The order has an issued invoice; refund it with a credit note instead of cancelling.');
+            }
+            if ($order->isGiftCardSale() && !$order->isCancelled()) {
+                $this->giftCards->voidForCancelledOrder($order, $actor);
+            }
             EcommerceRefused::guard(static fn (): OnlineOrder => $order->cancel(is_string($reason) ? $reason : ''));
+            $this->promotions->releaseFor($order);
+            if ($invoice !== null) {
+                $this->entityManager->remove($invoice);
+                $this->event($order, 'invoice_removed', sprintf('Draft invoice %s removed with the cancellation.', $invoice->getInvoiceNumber()), $actor);
+            }
             $this->reservations->release($order);
             $this->event($order, 'cancelled', 'Cancelled: '.$order->getCancelReason().' Reserved stock was released.', $actor);
             $this->entityManager->flush();
@@ -174,9 +264,11 @@ final class OnlineOrderService
         return $order;
     }
 
+    /** Writes a timeline entry and publishes what the channel's webhooks subscribe to (same transaction). */
     public function event(OnlineOrder $order, string $type, string $message, string $actor): void
     {
         $this->entityManager->persist(new OnlineOrderEvent($order, $type, $message, $actor));
+        $this->events->orderEvent($order, $type);
     }
 
     /**
@@ -190,10 +282,11 @@ final class OnlineOrderService
         if ($refuseShort && $result['short'] !== []) {
             throw new EcommerceRefused(sprintf('%s does not accept backorders, and %s is short of %s. The order was not imported.', $order->getChannel()->getName(), $warehouse, $this->describe($result['short'])));
         }
+        $where = implode('; ', array_map(fn (string $code, array $quantities): string => sprintf('%s: %s', $code, $this->describe($quantities)), array_keys($result['by_warehouse']), $result['by_warehouse']));
         if (!$hold) {
-            $this->event($order, 'awaiting_payment', sprintf('Stock is reserved when the order is paid%s.', $result['reserved'] === [] ? '' : sprintf(' (in stock in %s now: %s)', $warehouse, $this->describe($result['reserved']))), $actor);
+            $this->event($order, 'awaiting_payment', sprintf('Stock is reserved when the order is paid%s.', $result['reserved'] === [] ? '' : sprintf(' (in stock now in %s)', $where)), $actor);
         } elseif ($result['reserved'] !== []) {
-            $this->event($order, 'reserved', sprintf('Reserved in %s: %s.', $warehouse, $this->describe($result['reserved'])), $actor);
+            $this->event($order, 'reserved', count($result['by_warehouse']) === 1 ? sprintf('Reserved in %s: %s.', array_key_first($result['by_warehouse']), $this->describe($result['reserved'])) : sprintf('Reserved in %s.', $where), $actor);
         }
         if ($result['short'] !== []) {
             $this->event($order, 'stock_short', sprintf('Waiting for stock: %s.%s', $this->describe($result['short']), $order->getChannel()->allowsBackorders() ? ' The channel accepts backorders.' : ''), $actor);
@@ -208,6 +301,10 @@ final class OnlineOrderService
         $moment = $paidAt === null || $paidAt === '' ? new \DateTimeImmutable() : $this->moment($paidAt);
         EcommerceRefused::guard(static fn (): OnlineOrder => $order->markPaid(is_string($reference) ? $reference : '', $moment));
         $this->event($order, 'paid', sprintf('Paid %s %s (reference %s).', $this->money->formatMinor($order->getTotalMinor()), $order->getCurrency(), $order->getPaymentReference()), $actor);
+        if ($order->isGiftCardSale()) {
+            $this->entityManager->flush();
+            $this->giftCards->issueForOrder($order, $actor);
+        }
         if ($allocate && $this->reservations->outstanding($order) !== []) {
             $this->allocateInside($order, $actor);
         }
@@ -266,7 +363,8 @@ final class OnlineOrderService
             if ($lineTotal > self::MAX_TOTAL_MINOR || $total > self::MAX_TOTAL_MINOR) {
                 throw EcommerceRefused::invalid('The order total is too large.');
             }
-            $items[] = ['product_id' => (int) $product->getId(), 'sku' => $product->getSku(), 'description' => $product->getName(), 'quantity' => $quantity, 'unit_price_minor' => $price, 'line_total_minor' => $lineTotal];
+            $bundle = EcommerceRefused::guard(fn (): array => $this->units->snapshot($product));
+            $items[] = ['product_id' => (int) $product->getId(), 'sku' => $product->getSku(), 'description' => $product->getName(), 'quantity' => $quantity, 'unit_price_minor' => $price, 'line_total_minor' => $lineTotal] + $bundle;
         }
 
         return [$items, $total];
@@ -306,7 +404,20 @@ final class OnlineOrderService
             throw EcommerceRefused::invalid(sprintf('Line %d: %s has no published price on %s; give the unit price.', $position, $product->getSku(), $channel->getName()));
         }
 
-        return $listing->getPriceMinor();
+        return $listing->priceAt(new \DateTimeImmutable());
+    }
+
+    private function amount(mixed $value, string $label): int
+    {
+        if ($value === null || $value === '') {
+            return 0;
+        }
+        $minor = is_string($value) ? $this->money->parseMinor($value) : null;
+        if ($minor === null || $minor > self::MAX_TOTAL_MINOR) {
+            throw EcommerceRefused::invalid(sprintf('The %s must be a non-negative amount with at most two decimals.', $label));
+        }
+
+        return $minor;
     }
 
     private function moment(mixed $value): \DateTimeImmutable

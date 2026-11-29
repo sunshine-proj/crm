@@ -62,6 +62,9 @@ final class InventoryController extends AbstractController
         private readonly InventoryValuationService $valuation,
         private readonly PurchaseApprovalPolicy $approvalPolicy,
         private readonly \App\Service\Ecommerce\StockReservations $reservations,
+        private readonly \App\Service\Catalog\StockUnits $stockUnits,
+        private readonly \App\Service\Sales\SalesDispatch $salesDispatch,
+        private readonly \App\Service\Fulfilment\BackorderAllocator $backorders,
         private readonly \App\Service\Ecommerce\OnlineOrderService $onlineOrderService,
     ) {
     }
@@ -219,6 +222,8 @@ final class InventoryController extends AbstractController
         } catch (\DomainException|\OverflowException|\InvalidArgumentException|UniqueConstraintViolationException $exception) {
             return $this->json(['error' => $exception->getMessage()], JsonResponse::HTTP_CONFLICT);
         }
+        // Online orders waiting for these products get them first come, first served.
+        $this->backorders->afterStockIn($warehouse, array_values(array_unique(array_column($lines['items'], 'product_id'))), $this->getUser()?->getUserIdentifier() ?? 'unknown');
         return $this->json($this->serializeReceipt($receipt), JsonResponse::HTTP_CREATED);
     }
 
@@ -282,6 +287,9 @@ final class InventoryController extends AbstractController
         } catch (\DomainException|\OverflowException|\InvalidArgumentException $exception) {
             return $this->json(['error' => $exception->getMessage()], JsonResponse::HTTP_CONFLICT);
         }
+        if ($input->quantity_delta > 0) {
+            $this->backorders->afterStockIn($warehouse, [(int) $product->getId()], $this->getUser()?->getUserIdentifier() ?? 'unknown');
+        }
         return $this->json($this->serializeMovement($movement), JsonResponse::HTTP_CREATED);
     }
 
@@ -291,7 +299,8 @@ final class InventoryController extends AbstractController
         $pending = [];
         foreach ($this->salesDocumentRepository->findByType('sales_order') as $order) {
             foreach ($this->shipmentRepository->findForOrder((int) $order->getId()) as $shipment) {
-                if (!$this->movementRepository->hasSource('sales_shipment', (int) $shipment->getId())) {
+                // Shipments of digital goods only move no stock, so there is nothing to dispatch.
+                if (!$this->movementRepository->hasSource('sales_shipment', (int) $shipment->getId()) && $this->stockUnits->expand($shipment->getItems()) !== []) {
                     $pending[] = ['shipment_id' => $shipment->getId(), 'sales_order_id' => $order->getId(), 'order_number' => $order->getDocumentNumber(), 'client_name' => $order->getClient()->getTitle(), 'shipped_at' => $shipment->getShippedAt()->format('Y-m-d'), 'reference' => $shipment->getReference(), 'items' => $shipment->getItems()];
                 }
             }
@@ -327,33 +336,9 @@ final class InventoryController extends AbstractController
         } catch (\InvalidArgumentException) {
             return $this->json(['error' => 'Dispatch date must use YYYY-MM-DD.'], JsonResponse::HTTP_BAD_REQUEST);
         }
-        $products = [];
-        foreach ($shipment->getItems() as $line) {
-            $product = $this->productRepository->find($line['product_id']);
-            // Stock reserved for other online orders is not available to this shipment.
-            if ($product === null || !is_int($line['quantity']) || $line['quantity'] < 1 || $this->reservations->availableForDispatch($shipment, $product, $warehouse) < $line['quantity']) {
-                return $this->json(['error' => 'Warehouse stock is insufficient for this shipment (stock reserved for online orders does not count).'], JsonResponse::HTTP_CONFLICT);
-            }
-            $products[] = [$product, $line];
-        }
         try {
-            $this->entityManager->wrapInTransaction(function () use ($products, $warehouse, $movedAt, $shipment): void {
-                foreach ($products as [$product, $line]) {
-                    $this->stockLedger->record($product, $warehouse, 'sales_shipment', -$line['quantity'], 'sales_shipment', $shipment->getId(), $movedAt, $line['description']);
-                    // Re-check under the warehouse lock that record() took: reservations may have changed meanwhile.
-                    $this->reservations->assertCovered($product, $warehouse, $line['quantity'], $this->reservations->orderOf($shipment));
-                    if ($this->valuation->isEnabled()) {
-                        $this->entityManager->flush();
-                        $this->valuation->recordDispatch((int) $shipment->getId(), $product, $warehouse, $line['quantity'], $movedAt);
-                    }
-                }
-                $online = $this->reservations->consume($shipment, $warehouse);
-                if ($online !== null) {
-                    $this->onlineOrderService->event($online, 'dispatched', sprintf('Shipment %s dispatched from %s.', $shipment->getReference() ?? '#'.$shipment->getId(), $warehouse->getCode()), $this->getUser()?->getUserIdentifier() ?? 'unknown');
-                }
-                $this->entityManager->flush();
-            });
-        } catch (\DomainException|\OverflowException|\InvalidArgumentException|UniqueConstraintViolationException $exception) {
+            $this->salesDispatch->dispatch($shipment, $warehouse, $movedAt, $this->getUser()?->getUserIdentifier() ?? 'unknown');
+        } catch (\DomainException|\InvalidArgumentException $exception) {
             return $this->json(['error' => $exception->getMessage()], JsonResponse::HTTP_CONFLICT);
         }
         return $this->json(['shipment_id' => $id, 'warehouse_id' => $warehouse->getId(), 'dispatched_at' => $movedAt->format('Y-m-d'), 'status' => 'dispatched']);
@@ -397,6 +382,15 @@ final class InventoryController extends AbstractController
         $validatedLines = $this->validateQuantityLines($input->items, $available, []);
         if (isset($validatedLines['error'])) return $this->json(['error' => $validatedLines['error']], JsonResponse::HTTP_CONFLICT);
         if ($validatedLines['items'] === []) return $this->json(['error' => 'At least one return line is required.'], JsonResponse::HTTP_BAD_REQUEST);
+        if ($input->return_type === 'customer') {
+            // A bundle comes back as the components it was shipped with.
+            $shippedComponents = array_column(array_filter($sourceLines, static fn (array $line): bool => isset($line['components'])), 'components', 'product_id');
+            foreach ($validatedLines['items'] as $index => $line) {
+                if (isset($shippedComponents[$line['product_id']])) {
+                    $validatedLines['items'][$index]['components'] = $shippedComponents[$line['product_id']];
+                }
+            }
+        }
         if ($input->return_type === 'supplier') {
             foreach ($validatedLines['items'] as $line) {
                 $product = $this->productRepository->find($line['product_id']);
@@ -409,8 +403,14 @@ final class InventoryController extends AbstractController
                 $return = new InventoryReturn($input->return_type, $warehouse, $input->source_type, $input->source_id, $validatedLines['items'], $returnedAt, $input->reference !== null ? trim($input->reference) : null);
                 $this->entityManager->persist($return);
                 $this->entityManager->flush();
-                foreach ($validatedLines['items'] as $line) {
-                    $product = $this->productRepository->find($line['product_id']);
+                // A returned bundle comes back as its components; digital goods do not come back to stock.
+                $units = $input->return_type === 'customer' ? $this->stockUnits->expand($validatedLines['items']) : array_column($validatedLines['items'], 'quantity', 'product_id');
+                if ($units === []) {
+                    throw new \DomainException('Digital goods are not returned to stock.');
+                }
+                foreach ($units as $productId => $quantity) {
+                    $product = $this->productRepository->find($productId);
+                    $line = ['quantity' => $quantity, 'description' => $product->getName()];
                     $delta = $input->return_type === 'customer' ? $line['quantity'] : -$line['quantity'];
                     $type = $input->return_type === 'customer' ? 'customer_return' : 'supplier_return';
                     $this->stockLedger->record($product, $warehouse, $type, $delta, 'inventory_return', $return->getId(), $returnedAt, $line['description']);
@@ -431,6 +431,9 @@ final class InventoryController extends AbstractController
             });
         } catch (\DomainException|\OverflowException|\InvalidArgumentException $exception) {
             return $this->json(['error' => $exception->getMessage()], JsonResponse::HTTP_CONFLICT);
+        }
+        if ($input->return_type === 'customer') {
+            $this->backorders->afterStockIn($warehouse, array_keys($this->stockUnits->expand($validatedLines['items'])), $this->getUser()?->getUserIdentifier() ?? 'unknown');
         }
         return $this->json($this->serializeReturn($return), JsonResponse::HTTP_CREATED);
     }

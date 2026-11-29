@@ -58,6 +58,8 @@ final class InvoiceController extends AbstractController
 		private readonly InvoiceSettlement $settlement,
 		private readonly ConstructionInvoiceLinks $constructionLinks,
 		private readonly ConstructionLedger $constructionLedger,
+		private readonly \App\Repository\OnlineOrderRepository $onlineOrders,
+		private readonly \App\Service\Payments\PaymentService $paymentService,
 	) {
 	}
 
@@ -286,7 +288,11 @@ final class InvoiceController extends AbstractController
 		if ($problems !== []) {
 			return $this->json(['error' => 'Complete '.implode(', ', $problems).' under Settings → Jurisdiction before issuing invoices.'], JsonResponse::HTTP_CONFLICT);
 		}
-		$roles = ['accounts_receivable', 'revenue'];
+		// An online order's invoice posts its revenue to the channel's own revenue account when it has one; an order of
+		// gift cards books what the cards are worth as a liability instead.
+		$onlineOrder = $invoice->getSalesOrder() !== null ? $this->onlineOrders->findOneBy(['salesOrder' => $invoice->getSalesOrder()]) : null;
+		$revenueRole = $onlineOrder?->isGiftCardSale() ? 'gift_card_liability' : 'revenue';
+		$roles = ['accounts_receivable', $revenueRole];
 		if ($invoice->getTaxMinor() > 0) {
 			$roles[] = 'tax_payable';
 		}
@@ -297,7 +303,8 @@ final class InvoiceController extends AbstractController
 		}
 		$this->numbering->prepare('INV', $invoice->getInvoiceDate());
 		try {
-			$this->postingService->runAtomically(function () use ($invoice, $complianceOn): void {
+			$channelRevenue = $revenueRole === 'revenue' ? $onlineOrder?->getChannel()->getRevenueAccount() : null;
+			$this->postingService->runAtomically(function () use ($invoice, $complianceOn, $channelRevenue, $revenueRole): void {
 				if ($this->numbering->isSequential()) {
 					$invoice->setInvoiceNumber($this->numbering->allocate('INV', $invoice->getInvoiceDate()));
 				}
@@ -308,7 +315,7 @@ final class InvoiceController extends AbstractController
 				$label = 'Invoice '.$invoice->getInvoiceNumber();
 				$lines = [
 					['role' => 'accounts_receivable', 'debit_minor' => $invoice->getTotalMinor(), 'credit_minor' => 0, 'memo' => 'Invoice receivable'],
-					['role' => 'revenue', 'debit_minor' => 0, 'credit_minor' => $invoice->getNetMinor(), 'memo' => 'Invoice revenue'],
+					['role' => $revenueRole, 'debit_minor' => 0, 'credit_minor' => $invoice->getNetMinor(), 'memo' => $revenueRole === 'revenue' ? 'Invoice revenue' : 'Gift cards sold'] + ($channelRevenue !== null ? ['account' => $channelRevenue] : []),
 				];
 				if ($invoice->getTaxMinor() > 0) {
 					$lines[] = ['role' => 'tax_payable', 'debit_minor' => 0, 'credit_minor' => $invoice->getTaxMinor(), 'memo' => 'Output tax'];
@@ -318,6 +325,12 @@ final class InvoiceController extends AbstractController
 			});
 		} catch (\DomainException|\App\Service\Construction\ConstructionRefused $exception) {
 			return $this->json(['error' => $exception->getMessage()], JsonResponse::HTTP_CONFLICT);
+		}
+		// Money an online order has already received settles the invoice it was just issued.
+		$online = $invoice->getSalesOrder() !== null ? $this->onlineOrders->findOneBy(['salesOrder' => $invoice->getSalesOrder()]) : null;
+		if ($online !== null && $this->paymentService->isEnabled()) {
+			$this->paymentService->settle($online, $this->getUser()?->getUserIdentifier() ?? 'unknown');
+			$this->entityManager->flush();
 		}
 
 		return $this->json($this->serializeInvoice($invoice));
@@ -547,6 +560,16 @@ final class InvoiceController extends AbstractController
 	private function customerDetails(Invoice $invoice): array
 	{
 		$client = $invoice->getClient();
+		// A consumer's online order names the consumer, not the channel's bill-to account.
+		$online = $invoice->getSalesOrder() !== null ? $this->onlineOrders->findOneBy(['salesOrder' => $invoice->getSalesOrder()]) : null;
+		if ($online !== null && !($online->getCustomer()?->isBusiness() ?? false)) {
+			$address = $online->getBillingAddressData() ?? $online->getShippingAddressData();
+
+			return [
+				'name' => $address?->name ?? $online->getCustomerName(), 'registration_number' => null, 'vat_number' => null,
+				'address' => $address?->format() ?? $online->getShippingAddress(), 'country_code' => $address?->country ?? $online->getShippingCountry(),
+			];
+		}
 
 		return [
 			'name' => $client?->getLegalName() ?? $invoice->getClientName(), 'registration_number' => $client?->getRegistrationNumber(), 'vat_number' => $client?->getVatNumber(),

@@ -39,6 +39,12 @@ security:
             # Ensure dev tools and static assets are always allowed
             pattern: ^/(_profiler|_wdt|assets|build)/
             security: false
+        # Public storefront and connector routes carry no user session: storefronts authenticate with a channel API
+        # key, connectors with a signed body (StorefrontRequestSubscriber, ConnectorController).
+        public_api:
+            pattern: ^/api/(storefront|connectors)/
+            stateless: true
+            security: false
         api:
             pattern: ^/api
             stateless: true

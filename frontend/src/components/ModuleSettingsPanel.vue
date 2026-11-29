@@ -7,13 +7,13 @@ type ModuleChange = {
   id: number;
   module: ModuleKey;
   module_label: string;
-  previous: { enabled: boolean; allowed_roles: string[]; settings: Record<string, number | boolean> };
-  new: { enabled: boolean; allowed_roles: string[]; settings: Record<string, number | boolean> };
+  previous: { enabled: boolean; allowed_roles: string[]; settings: Record<string, number | boolean | string> };
+  new: { enabled: boolean; allowed_roles: string[]; settings: Record<string, number | boolean | string> };
   actor: string;
   changed_at: string;
 };
 const emit = defineEmits<{ changed: [] }>();
-type Draft = { allowedRoles: string[]; settings: Record<string, number | boolean> };
+type Draft = { allowedRoles: string[]; settings: Record<string, number | boolean | string> };
 
 const overview = ref<ModulesOverview | null>(null);
 const drafts = ref<Record<string, Draft>>({});
@@ -174,7 +174,11 @@ onMounted(load);
               </label>
               <template v-else>
                 <label :for="`module-${module.key}-${name}`">{{ definition.label }}</label>
-                <input :id="`module-${module.key}-${name}`" v-model.number="drafts[module.key].settings[name]" type="number" :min="definition.min" :max="definition.max" step="1" />
+                <input v-if="definition.type === 'text'" :id="`module-${module.key}-${name}`" v-model.trim="drafts[module.key].settings[name]" type="text" :maxlength="definition.max" />
+                <select v-else-if="definition.options" :id="`module-${module.key}-${name}`" v-model.number="drafts[module.key].settings[name]">
+                  <option v-for="(label, value) in definition.options" :key="value" :value="Number(value)">{{ label }}</option>
+                </select>
+                <input v-else :id="`module-${module.key}-${name}`" v-model.number="drafts[module.key].settings[name]" type="number" :min="definition.min" :max="definition.max" step="1" />
               </template>
             </div>
             <button v-if="isDirty(module)" class="edit-button" type="button" @click="saveDetails(module)">{{ busyKey === module.key ? "Saving..." : "Save changes" }}</button>

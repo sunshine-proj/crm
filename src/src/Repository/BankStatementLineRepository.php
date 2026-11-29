@@ -43,4 +43,21 @@ class BankStatementLineRepository extends ServiceEntityRepository
 
         return array_fill_keys(array_column($rows, 'dedupeKey'), true);
     }
+
+    /** @return list<BankStatementLine> open lines of exactly this (signed) amount and currency booked in the window */
+    public function findOpenCredits(string $currency, int $amountMinor, \DateTimeImmutable $from, \DateTimeImmutable $to): array
+    {
+        return $this->createQueryBuilder('line')
+            ->andWhere('line.matchType IS NULL')
+            ->andWhere('line.currency = :currency')
+            ->andWhere('line.amountMinor = :amount')
+            ->andWhere('line.bookingDate BETWEEN :from AND :to')
+            ->setParameter('currency', $currency)
+            ->setParameter('amount', $amountMinor)
+            ->setParameter('from', $from)
+            ->setParameter('to', $to)
+            ->orderBy('line.id', 'ASC')
+            ->getQuery()
+            ->getResult();
+    }
 }

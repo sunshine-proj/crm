@@ -125,7 +125,7 @@ final class EcommerceFlowTest extends ApiTestCase
         self::assertSame(200, $this->callAs('inventory', 'POST', "/api/inventory/sales-shipments/$shipment/dispatch", json_encode(['warehouse_id' => $this->fixture['warehouse']])), $this->lastBody);
         $shipped = $this->call('cs', 'GET', '/api/ecommerce/orders/'.$order['id']);
         self::assertSame(['shipped', 0, 0], [$shipped['fulfilment'], $shipped['lines'][0]['reserved'], $shipped['lines'][0]['waiting']]);
-        self::assertSame('dispatched', array_column($shipped['events'], 'type')[2]);
+        self::assertSame(['shipped', 'dispatched'], array_slice(array_column($shipped['events'], 'type'), 2, 2));
         self::assertSame(0, $this->sellable($channel), '2 on hand, both held for order 1002');
         self::assertSame(409, $this->callAs('cs', 'POST', '/api/ecommerce/orders/'.$order['id'].'/cancel', '{"reason":"Changed mind"}'), 'shipped orders are returned, not cancelled');
 
@@ -308,5 +308,18 @@ final class EcommerceFlowTest extends ApiTestCase
         self::assertSame('delivered', array_column($done['events'], 'type')[count($done['events']) - 1]);
         self::assertSame(409, $this->callAs('cs', 'POST', $delivered, '{}'), 'confirmed once');
         self::assertSame(403, $this->callAs('user', 'POST', $delivered, '{}'));
+    }
+
+    public function test_order_number_prefix_and_no_personal_data_in_the_audit_log(): void
+    {
+        self::assertInvalid($this->callAs('admin', 'PUT', '/api/settings/modules/ecommerce', json_encode(['settings' => ['order_number_prefix' => 'web shop']])));
+        self::assertSame(200, $this->callAs('admin', 'PUT', '/api/settings/modules/ecommerce', json_encode(['settings' => ['order_number_prefix' => 'WEB', 'default_channel' => 1]])), $this->lastBody);
+        $channel = $this->channel(['allow_backorders' => true]);
+        $order = $this->import($channel, 'N-1', [['sku' => 'MUG-1', 'quantity' => 1, 'unit_price' => '9.90']]);
+        self::assertStringStartsWith('WEB-'.date('Y').'-', $order['order_number']);
+        $entries = json_encode($this->auditRecords());
+        self::assertStringContainsString('Online order imported.', $entries);
+        self::assertStringNotContainsString('ann@example.test', strtolower($entries), 'who ordered stays out of the audit log');
+        self::assertStringNotContainsString('Main St', $entries);
     }
 }

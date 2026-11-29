@@ -90,10 +90,16 @@ services:
       - app
     command: >
       sh -c "
+        minute=0;
         while true; do
-          php bin/console app:dms:lifecycle --no-interaction || true;
-          php bin/console app:reminders:run --no-interaction || true;
-          sleep 3600;
+          if [ $$((minute % 60)) -eq 0 ]; then
+            php bin/console app:dms:lifecycle --no-interaction || true;
+            php bin/console app:reminders:run --no-interaction || true;
+            php bin/console app:gift-cards:expire --no-interaction || true;
+          fi;
+          php bin/console app:outbox:dispatch --no-interaction || true;
+          minute=$$((minute + 1));
+          sleep 60;
         done
       "
 

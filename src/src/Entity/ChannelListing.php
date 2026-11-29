@@ -37,6 +37,16 @@ class ChannelListing
     #[ORM\Column(options: ['default' => 0])]
     private int $safetyStock = 0;
 
+    /** Reduced price while the sale runs (from and until are optional ends of the window). */
+    #[ORM\Column(type: Types::BIGINT, nullable: true)]
+    private ?int $salePriceMinor = null;
+
+    #[ORM\Column(nullable: true)]
+    private ?\DateTimeImmutable $saleFrom = null;
+
+    #[ORM\Column(nullable: true)]
+    private ?\DateTimeImmutable $saleUntil = null;
+
     #[ORM\Column]
     private \DateTimeImmutable $updatedAt;
 
@@ -55,6 +65,39 @@ class ChannelListing
     public function getPriceMinor(): int { return $this->priceMinor; }
     public function isPublished(): bool { return $this->published; }
     public function getSafetyStock(): int { return $this->safetyStock; }
+    public function getSalePriceMinor(): ?int { return $this->salePriceMinor; }
+    public function getSaleFrom(): ?\DateTimeImmutable { return $this->saleFrom; }
+    public function getSaleUntil(): ?\DateTimeImmutable { return $this->saleUntil; }
+
+    public function isOnSaleAt(\DateTimeImmutable $moment): bool
+    {
+        return $this->salePriceMinor !== null && ($this->saleFrom === null || $this->saleFrom <= $moment) && ($this->saleUntil === null || $moment < $this->saleUntil);
+    }
+
+    /** The price charged at that moment: the sale price while the sale runs, otherwise the regular price. */
+    public function priceAt(\DateTimeImmutable $moment): int
+    {
+        return $this->isOnSaleAt($moment) ? (int) $this->salePriceMinor : $this->priceMinor;
+    }
+
+    public function putOnSale(?int $salePriceMinor, ?\DateTimeImmutable $from, ?\DateTimeImmutable $until): static
+    {
+        if ($salePriceMinor === null) {
+            [$this->salePriceMinor, $this->saleFrom, $this->saleUntil] = [null, null, null];
+
+            return $this;
+        }
+        if ($salePriceMinor < 0 || $salePriceMinor >= $this->priceMinor) {
+            throw new \InvalidArgumentException('A sale price is lower than the regular price and not negative.');
+        }
+        if ($from !== null && $until !== null && $until <= $from) {
+            throw new \InvalidArgumentException('The sale ends after it starts.');
+        }
+        [$this->salePriceMinor, $this->saleFrom, $this->saleUntil] = [$salePriceMinor, $from, $until];
+        $this->updatedAt = new \DateTimeImmutable();
+
+        return $this;
+    }
     public function getUpdatedAt(): \DateTimeImmutable { return $this->updatedAt; }
 
     public function offer(int $priceMinor, bool $published, int $safetyStock = 0): static

@@ -54,7 +54,7 @@ final class ModuleCatalogTest extends TestCase
     public function test_only_later_additions_default_to_off(): void
     {
         $off = array_values(array_filter(ModuleCatalog::keys(), static fn (string $key): bool => !ModuleCatalog::defaultEnabled($key)));
-        self::assertSame(['construction', 'subcontracting', 'estimating', 'equipment', 'site_safety_quality', 'drawings', 'planning', 'ecommerce'], $off);
+        self::assertSame(['construction', 'subcontracting', 'estimating', 'equipment', 'site_safety_quality', 'drawings', 'planning', 'ecommerce', 'fulfilment', 'payments', 'promotions'], $off);
         foreach (ModuleCatalog::keys() as $key) {
             if (ModuleCatalog::defaultEnabled($key)) {
                 foreach (ModuleCatalog::MODULES[$key]['requires'] as $required) {
@@ -99,13 +99,17 @@ final class ModuleCatalogTest extends TestCase
         self::assertSame(['clients', 'news', 'sales_pipeline', 'projects', 'time_tracking', 'project_operations', 'invoices'], BusinessProfileCatalog::presetModules('projects_invoicing'));
         self::assertSame(['clients', 'sales_pipeline', 'sales', 'inventory', 'invoices', 'accounting', 'bank'], BusinessProfileCatalog::presetModules('sales_inventory'));
         self::assertSame(['news', 'organization_structure', 'document_management'], BusinessProfileCatalog::presetModules('documents'));
-        self::assertSame(array_values(array_diff(ModuleCatalog::keys(), ['organization_structure', 'document_management', 'ecommerce'])), BusinessProfileCatalog::presetModules('construction'));
+        self::assertSame(array_values(array_diff(ModuleCatalog::keys(), ['organization_structure', 'document_management', 'ecommerce', 'fulfilment', 'payments', 'promotions'])), BusinessProfileCatalog::presetModules('construction'));
         foreach (ModuleCatalog::SETTINGS as $key => $settings) {
             self::assertTrue(ModuleCatalog::exists($key));
             foreach ($settings as $definition) {
                 if ($definition['type'] === 'int') {
                     self::assertGreaterThanOrEqual($definition['min'], $definition['default']);
                     self::assertLessThanOrEqual($definition['max'], $definition['default']);
+                } elseif ($definition['type'] === 'text') {
+                    self::assertSame(1, preg_match($definition['pattern'], $definition['default']));
+                    self::assertLessThanOrEqual($definition['max'], mb_strlen($definition['default']));
+                    self::assertNotEmpty($definition['hint']);
                 } else {
                     self::assertIsBool($definition['default']);
                 }

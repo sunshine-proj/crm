@@ -35,6 +35,7 @@ final class EcommerceController extends AbstractController
         private readonly ChannelListingRepository $listingRepository,
         private readonly OnlineOrderRepository $orderRepository,
         private readonly ProductRepository $productRepository,
+        private readonly \App\Service\Payments\PaymentService $payments,
     ) {
     }
 
@@ -72,7 +73,7 @@ final class EcommerceController extends AbstractController
             $body = $this->body($request);
             $item = $this->productRepository->find($product) ?? throw EcommerceRefused::notFound('Product not found.');
 
-            return $this->presenter->listing($this->channels->list($this->channel($id), $item, $body['price'] ?? null, $body['published'] ?? false, $body['safety_stock'] ?? 0), true);
+            return $this->presenter->listing($this->channels->list($this->channel($id), $item, $body['price'] ?? null, $body['published'] ?? false, $body['safety_stock'] ?? 0, is_array($body['sale'] ?? null) ? $body['sale'] : null), true);
         });
     }
 
@@ -101,6 +102,9 @@ final class EcommerceController extends AbstractController
         $criteria = [];
         if (($channel = $request->query->get('channel_id')) !== null && ctype_digit((string) $channel)) {
             $criteria['channel'] = (int) $channel;
+        }
+        if (($customer = $request->query->get('customer_id')) !== null && ctype_digit((string) $customer)) {
+            $criteria['customer'] = (int) $customer;
         }
         $status = $request->query->get('status');
         if ($status !== null && !in_array($status, OnlineOrder::STATUSES, true)) {
@@ -132,7 +136,11 @@ final class EcommerceController extends AbstractController
         return $this->respond(function () use ($id, $request): array {
             $body = $this->body($request);
 
-            return $this->presenter->orderDetail($this->orders->markPaid($this->order($id), $body['reference'] ?? null, $body['paid_at'] ?? null, $this->actor()));
+            $order = $this->order($id);
+            // With online payments on, a payment received by hand also closes the open transfer or cash payment.
+            return $this->presenter->orderDetail($this->payments->isEnabled()
+                ? $this->payments->recordManual($order, $body['reference'] ?? null, $body['paid_at'] ?? null, $this->actor())
+                : $this->orders->markPaid($order, $body['reference'] ?? null, $body['paid_at'] ?? null, $this->actor()));
         });
     }
 
@@ -151,7 +159,12 @@ final class EcommerceController extends AbstractController
     #[Route('/orders/{id<\d+>}/cancel', name: 'orders_cancel', methods: ['POST'])]
     public function cancel(int $id, Request $request): JsonResponse
     {
-        return $this->respond(fn (): array => $this->presenter->orderDetail($this->orders->cancel($this->order($id), $this->body($request)['reason'] ?? null, $this->actor())));
+        return $this->respond(function () use ($id, $request): array {
+            $order = $this->orders->cancel($this->order($id), $this->body($request)['reason'] ?? null, $this->actor());
+            $this->payments->orderCancelled($order, $this->actor(), $this->isGranted('ROLE_FINANCE'));
+
+            return $this->presenter->orderDetail($order);
+        });
     }
 
     /** @param callable(): array<mixed> $operation */

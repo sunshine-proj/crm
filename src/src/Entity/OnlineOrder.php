@@ -38,6 +38,10 @@ class OnlineOrder
     #[ORM\JoinColumn(nullable: false, onDelete: 'RESTRICT')]
     private SalesDocument $salesOrder;
 
+    #[ORM\ManyToOne(targetEntity: Customer::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'RESTRICT')]
+    private ?Customer $customer = null;
+
     #[ORM\Column(length: 180)]
     private string $customerName;
 
@@ -47,8 +51,24 @@ class OnlineOrder
     #[ORM\Column(length: 1000)]
     private string $shippingAddress;
 
+    /** The shipping address as given (structured), or null for orders entered with a free-text address. */
+    #[ORM\Column(type: Types::JSON, nullable: true)]
+    private ?array $shippingAddressData = null;
+
+    /** Destination country (ISO 3166-1 alpha-2), the basis for destination VAT. */
+    #[ORM\Column(length: 2, nullable: true)]
+    private ?string $shippingCountry = null;
+
+    #[ORM\Column(type: Types::JSON, nullable: true)]
+    private ?array $billingAddressData = null;
+
+    /** What the customer pays (tax-inclusive when the order is taxed). */
     #[ORM\Column(type: Types::BIGINT)]
     private int $totalMinor;
+
+    /** Snapshot of OrderTotals at import: treatment, tax code and rate, lines, discount, shipping, net, tax, gross. */
+    #[ORM\Column(type: Types::JSON, nullable: true)]
+    private ?array $totals = null;
 
     #[ORM\Column(length: 3)]
     private string $currency;
@@ -111,7 +131,52 @@ class OnlineOrder
     public function getCustomerName(): string { return $this->customerName; }
     public function getCustomerEmail(): string { return $this->customerEmail; }
     public function getShippingAddress(): string { return $this->shippingAddress; }
+    public function getCustomer(): ?Customer { return $this->customer; }
+    public function getShippingCountry(): ?string { return $this->shippingCountry; }
+    public function getShippingAddressData(): ?PostalAddress { return $this->shippingAddressData === null ? null : PostalAddress::fromArray($this->shippingAddressData); }
+    public function getBillingAddressData(): ?PostalAddress { return $this->billingAddressData === null ? null : PostalAddress::fromArray($this->billingAddressData); }
+    public function isAnonymized(): bool { return str_starts_with($this->customerEmail, 'erased-'); }
+
+    /** Who ordered and where it goes, as structured data; the shipping address text follows the structured one. */
+    public function address(Customer $customer, ?PostalAddress $shipping, ?PostalAddress $billing): static
+    {
+        $this->customer = $customer;
+        if ($shipping !== null) {
+            $this->shippingAddressData = $shipping->toArray();
+            $this->shippingAddress = $shipping->format();
+            $this->shippingCountry = $shipping->country;
+        }
+        $this->billingAddressData = $billing?->toArray();
+
+        return $this;
+    }
+
+    /** Erasure: replaces who ordered and the addresses, keeping amounts, lines, country and the timeline. */
+    public function anonymize(): static
+    {
+        $this->customerName = 'Erased customer';
+        $this->customerEmail = sprintf('erased-%d@erased.invalid', (int) $this->customer?->getId());
+        $this->shippingAddress = 'Erased';
+        $this->shippingAddressData = null;
+        $this->billingAddressData = null;
+
+        return $this;
+    }
     public function getTotalMinor(): int { return $this->totalMinor; }
+    /** @return array<string, mixed>|null */
+    public function getTotals(): ?array { return $this->totals; }
+
+    /** @param array<string, mixed> $totals the OrderTotals result, fixed at import */
+    public function applyTotals(array $totals): static
+    {
+        if ($this->totals !== null) {
+            throw new \DomainException('The order totals are fixed once calculated.');
+        }
+        $this->totals = $totals;
+        $this->totalMinor = (int) $totals['gross_minor'];
+
+        return $this;
+    }
     public function getCurrency(): string { return $this->currency; }
     public function getPaymentStatus(): string { return $this->paymentStatus; }
     public function getPaymentReference(): ?string { return $this->paymentReference; }
@@ -122,6 +187,8 @@ class OnlineOrder
     public function getPlacedAt(): \DateTimeImmutable { return $this->placedAt; }
     public function getCreatedAt(): \DateTimeImmutable { return $this->createdAt; }
     public function isCancelled(): bool { return $this->status === 'cancelled'; }
+    /** An order of gift cards only (VAT treatment `voucher`): its invoice books a liability, not revenue. */
+    public function isGiftCardSale(): bool { return ($this->totals['treatment'] ?? null) === 'voucher'; }
 
     public function markPaid(string $reference, \DateTimeImmutable $paidAt): static
     {

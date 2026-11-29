@@ -73,6 +73,8 @@ final class FinanceController extends AbstractController
         private readonly InventoryValuationService $inventoryValuation,
         private readonly InvoiceSettlement $settlement,
         private readonly CreditNoteRepository $creditNoteRepository,
+        private readonly \App\Service\Module\ModuleGate $modules,
+        private readonly \App\Service\Ecommerce\EcommerceReports $onlineReports,
     ) {
     }
 
@@ -768,6 +770,8 @@ final class FinanceController extends AbstractController
             'missing_postings' => array_map(fn (array $row): array => ['source_type' => $row['source_type'], 'source_id' => $row['source_id'], 'reference' => $row['reference'], 'expected' => $format($row['expected_minor'])], $result['missing']),
             'amount_mismatches' => array_map(fn (array $row): array => ['source_type' => $row['source_type'], 'source_id' => $row['source_id'], 'reference' => $row['reference'], 'expected' => $format($row['expected_minor']), 'posted' => $format($row['posted_minor'])], $result['amount_mismatches']),
             'orphaned_postings' => array_map(fn (array $row): array => ['source_type' => $row['source_type'], 'source_id' => $row['source_id'], 'entry_number' => $row['entry_number'], 'posted' => $format($row['posted_minor'])], $result['orphaned']),
+            // Orders, invoices, online payments and payouts that do not line up yet (module ecommerce).
+            'online' => $this->modules->isEnabled('ecommerce') ? $this->onlineReports->reconciliation(new \DateTimeImmutable('today')) : null,
             'basis' => 'Compares sub-ledger balances and per-record amounts with posted journal entries in one currency. A non-zero control-account difference can also come from manual or opening-balance journals on the mapped account. External bank statements are not reconciled.',
         ]);
     }

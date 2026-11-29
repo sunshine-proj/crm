@@ -46,7 +46,8 @@ final class ModuleAccessSubscriber implements EventSubscriberInterface
 
                 return;
             }
-            if (!$this->gate->isAvailableTo($module, $user instanceof User ? $user : null)) {
+            $public = array_filter(ModuleCatalog::PUBLIC_ROUTE_PREFIXES, static fn (string $prefix): bool => str_starts_with($route, $prefix)) !== [];
+            if (!$public && !$this->gate->isAvailableTo($module, $user instanceof User ? $user : null)) {
                 $event->setResponse(new JsonResponse(['error' => sprintf('The %s module is not available for your role.', $label), 'module' => $module], JsonResponse::HTTP_FORBIDDEN));
 
                 return;

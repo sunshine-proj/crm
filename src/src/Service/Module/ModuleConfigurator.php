@@ -129,7 +129,7 @@ final class ModuleConfigurator
         return $roles;
     }
 
-    private function validSetting(string $key, string $name, mixed $value): int|bool
+    private function validSetting(string $key, string $name, mixed $value): int|bool|string
     {
         $definition = ModuleCatalog::SETTINGS[$key][$name] ?? throw new ModuleChangeRefused(sprintf('Unknown setting "%s".', $name), Response::HTTP_BAD_REQUEST);
         if ($definition['type'] === 'bool') {
@@ -139,8 +139,19 @@ final class ModuleConfigurator
 
             return $value;
         }
+        if ($definition['type'] === 'text') {
+            $value = is_string($value) ? trim($value) : null;
+            if ($value === null || mb_strlen($value) > $definition['max'] || preg_match($definition['pattern'], $value) !== 1) {
+                throw new ModuleChangeRefused(sprintf('%s: %s', $name, $definition['hint']), Response::HTTP_BAD_REQUEST);
+            }
+
+            return $value;
+        }
         if (!is_int($value) || $value < $definition['min'] || $value > $definition['max']) {
             throw new ModuleChangeRefused(sprintf('%s must be a whole number from %d to %d.', $name, $definition['min'], $definition['max']), Response::HTTP_BAD_REQUEST);
+        }
+        if (isset($definition['options']) && !array_key_exists($value, $definition['options'])) {
+            throw new ModuleChangeRefused(sprintf('%s must be one of %s.', $name, implode(', ', array_keys($definition['options']))), Response::HTTP_BAD_REQUEST);
         }
 
         return $value;

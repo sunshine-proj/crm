@@ -112,6 +112,16 @@ class OrganizationSettings
     #[ORM\ManyToOne(targetEntity: LedgerAccount::class)]
     #[ORM\JoinColumn(nullable: true, onDelete: 'SET NULL')]
     private ?LedgerAccount $contractWipAccount = null;
+    #[ORM\ManyToOne(targetEntity: LedgerAccount::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'SET NULL')]
+    private ?LedgerAccount $paymentClearingAccount = null;
+    #[ORM\ManyToOne(targetEntity: LedgerAccount::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'SET NULL')]
+    private ?LedgerAccount $paymentFeesAccount = null;
+    /** E-commerce: gift card balances owed to their holders (liability). */
+    #[ORM\ManyToOne(targetEntity: LedgerAccount::class)]
+    #[ORM\JoinColumn(nullable: true, onDelete: 'SET NULL')]
+    private ?LedgerAccount $giftCardLiabilityAccount = null;
 
     /** The issuing organisation as it must appear on invoices. */
     #[ORM\Column(length: 255, nullable: true)]
@@ -182,6 +192,9 @@ class OrganizationSettings
             'retention_payable' => $this->retentionPayableAccount,
             'advance_received' => $this->advanceReceivedAccount,
             'contract_wip' => $this->contractWipAccount,
+            'payment_clearing' => $this->paymentClearingAccount,
+            'payment_fees' => $this->paymentFeesAccount,
+            'gift_card_liability' => $this->giftCardLiabilityAccount,
         ];
     }
 
@@ -204,6 +217,9 @@ class OrganizationSettings
         $this->retentionPayableAccount = $mappings['retention_payable'] ?? null;
         $this->advanceReceivedAccount = $mappings['advance_received'] ?? null;
         $this->contractWipAccount = $mappings['contract_wip'] ?? null;
+        $this->paymentClearingAccount = $mappings['payment_clearing'] ?? null;
+        $this->paymentFeesAccount = $mappings['payment_fees'] ?? null;
+        $this->giftCardLiabilityAccount = $mappings['gift_card_liability'] ?? null;
 
         return $this;
     }

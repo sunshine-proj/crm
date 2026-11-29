@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { isCustomerServiceToken, isEstimatorToken, isFinanceToken, isQuantitySurveyorToken } from "./lib/session";
+import { isCustomerServiceToken, isEstimatorToken, isFinanceToken, isInventoryToken, isQuantitySurveyorToken } from "./lib/session";
 import DashboardPage from "./components/DashboardPage.vue";
 import NewsPage from "./components/NewsPage.vue";
 import ClientsPage from "./components/ClientsPage.vue";
@@ -12,6 +12,7 @@ import TimeReportPage from "./components/TimeReportPage.vue";
 import ConstructionPortfolioPage from "./components/ConstructionPortfolioPage.vue";
 import EstimatingPage from "./components/EstimatingPage.vue";
 import EcommercePage from "./components/EcommercePage.vue";
+import FulfilmentPage from "./components/FulfilmentPage.vue";
 import EquipmentPage from "./components/EquipmentPage.vue";
 import InvoicesPage from "./components/InvoicesPage.vue";
 import SalesPage from "./components/SalesPage.vue";
@@ -62,7 +63,7 @@ const isFinance = computed(() => isFinanceToken(token.value));
 const isSurveyor = computed(() => isQuantitySurveyorToken(token.value));
 const isEstimator = computed(() => isEstimatorToken(token.value));
 const isCustomerService = computed(() => isCustomerServiceToken(token.value));
-const sections = computed(() => orderSections(allSections.filter((section) => ((section !== "Finance" && section !== "Bank") || isFinance.value) && (section !== "Construction" || isSurveyor.value) && (section !== "Estimating" || isEstimator.value) && (section !== "E-commerce" || isCustomerService.value) && sectionVisible(section, moduleStates.value)), profileExperience.value));
+const sections = computed(() => orderSections(allSections.filter((section) => ((section !== "Finance" && section !== "Bank") || isFinance.value) && (section !== "Construction" || isSurveyor.value) && (section !== "Estimating" || isEstimator.value) && (section !== "E-commerce" || isCustomerService.value) && (section !== "Fulfilment" || isInventoryToken(token.value)) && sectionVisible(section, moduleStates.value)), profileExperience.value));
 /** Label of the module a blocked section or detail link needs, or null when the page may be shown. */
 const unavailableModule = computed(() => {
   const route = detailRoute.value;
@@ -84,6 +85,7 @@ const pageComponents = {
   Construction: ConstructionPortfolioPage,
   Estimating: EstimatingPage,
   "E-commerce": EcommercePage,
+  Fulfilment: FulfilmentPage,
   Equipment: EquipmentPage,
   Sales: SalesPage,
   Invoices: InvoicesPage,
@@ -224,6 +226,8 @@ function signOut() {
                       ? "&#9881;"
                     : section === "E-commerce"
                       ? "&#9649;"
+                    : section === "Fulfilment"
+                      ? "&#9744;"
                     : section === "Tasks"
                       ? "&#10003;"
                     : section === "Timesheet"

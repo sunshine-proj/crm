@@ -39,6 +39,12 @@ final class AccountMappingsInput
         public ?int $advance_received = null,
         #[Assert\Positive]
         public ?int $contract_wip = null,
+        #[Assert\Positive]
+        public ?int $payment_clearing = null,
+        #[Assert\Positive]
+        public ?int $payment_fees = null,
+        #[Assert\Positive]
+        public ?int $gift_card_liability = null,
     ) {
     }
 
@@ -62,6 +68,9 @@ final class AccountMappingsInput
             'retention_payable' => $this->retention_payable,
             'advance_received' => $this->advance_received,
             'contract_wip' => $this->contract_wip,
+            'payment_clearing' => $this->payment_clearing,
+            'payment_fees' => $this->payment_fees,
+            'gift_card_liability' => $this->gift_card_liability,
         ];
     }
 }

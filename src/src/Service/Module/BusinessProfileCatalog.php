@@ -11,7 +11,7 @@ namespace App\Service\Module;
 final class BusinessProfileCatalog
 {
     /** Navigation sections a profile may put first (the sidebar sections of the frontend). */
-    public const SECTIONS = ['News', 'Clients', 'Deals', 'Projects', 'Project Management', 'Construction', 'Estimating', 'Equipment', 'E-commerce', 'Tasks', 'Timesheet', 'Time Report', 'Sales', 'Inventory', 'Operations', 'Invoices', 'Finance', 'Bank', 'Documents', 'Organization'];
+    public const SECTIONS = ['News', 'Clients', 'Deals', 'Projects', 'Project Management', 'Construction', 'Estimating', 'Equipment', 'E-commerce', 'Fulfilment', 'Tasks', 'Timesheet', 'Time Report', 'Sales', 'Inventory', 'Operations', 'Invoices', 'Finance', 'Bank', 'Documents', 'Organization'];
 
     /** Words a profile may change, with the default wording. */
     public const TERMS = ['client' => 'Client', 'clients' => 'Clients', 'deal' => 'Deal', 'deals' => 'Deals'];
@@ -75,8 +75,8 @@ final class BusinessProfileCatalog
         'ecommerce' => [
             'label' => 'E-commerce',
             'description' => 'Selling online through the own webshop, shop platforms and marketplaces: channels and channel prices, online orders with stock reservation and payment, fulfilment from the warehouse, invoicing, accounting and bank.',
-            'modules' => ['clients', 'sales', 'inventory', 'invoices', 'accounting', 'bank', 'ecommerce'],
-            'sections' => ['E-commerce', 'Sales', 'Inventory'],
+            'modules' => ['clients', 'sales', 'inventory', 'invoices', 'accounting', 'bank', 'ecommerce', 'promotions', 'payments', 'fulfilment'],
+            'sections' => ['E-commerce', 'Fulfilment', 'Sales', 'Inventory'],
             'dashboard' => ['headline' => 'Your online orders and stock, in focus.', 'metrics' => ['online_orders_awaiting_payment', 'online_orders_to_ship']],
         ],
         'documents' => [

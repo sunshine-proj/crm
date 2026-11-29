@@ -446,19 +446,20 @@ Decisions (2026-11-28): general contractor first; EU-generic rules (configurable
 
 Goal: an online retailer can run its business in the system: a sellable catalog with variants, sales channels (its own webshop and connected shops or marketplaces), consumer customers, orders with payment, stock reservation, fulfilment and shipping, returns and refunds, and the accounting behind them. Business-specific configuration is grouped into business profiles that an administrator switches on and off under Settings, like modules, so one installation can serve a construction company, an online shop, or a company that is both. Builds on products, sales orders and shipments, inventory (warehouses, stock, returns, valuation), invoices and credit notes, tax codes and jurisdiction rules, accounting, bank statement matching and the Phase 9 module catalog.
 
-Status: business profiles implemented on 2026-11-29: catalog, switching with preview, settings applied only where nobody changed them, module handover between profiles, presets built from profiles, navigation, wording and dashboard per profile, the Settings panel and `hasProfile()`. Verified with PHPUnit (full SQLite suite, and the profile and module flows on PostgreSQL 17), `scripts/verify-migrations.sh`, Vitest and `npm run build`. E-commerce first slice on 2026-11-29: the `ecommerce` module and the E-commerce profile, `ROLE_ECOMMERCE_MANAGER` and `ROLE_CUSTOMER_SERVICE`, sales channels with net prices, online order import (once per channel order id), stock reservation that no other dispatch can take, payment marking, allocation of arrived stock, cancellation, the order timeline and the E-commerce screens. It was chosen to need none of the open decisions below. Verified with the full SQLite suite, the commerce flows on PostgreSQL 17, `scripts/verify-migrations.sh`, Vitest and `npm run build`. Second slice on 2026-11-29, again needing no open decision: adjustments, transfers and supplier returns can no longer take reserved stock (and the dispatch re-check now counts the movement it guards), safety stock per listing, refusal of orders a channel without backorders cannot cover, reservation on payment and expiry of unpaid reservations (module settings), and delivery confirmation.
+Status: business profiles implemented on 2026-11-29: catalog, switching with preview, settings applied only where nobody changed them, module handover between profiles, presets built from profiles, navigation, wording and dashboard per profile, the Settings panel and `hasProfile()`. Verified with PHPUnit (full SQLite suite, and the profile and module flows on PostgreSQL 17), `scripts/verify-migrations.sh`, Vitest and `npm run build`. E-commerce first slice on 2026-11-29: the `ecommerce` module and the E-commerce profile, `ROLE_ECOMMERCE_MANAGER` and `ROLE_CUSTOMER_SERVICE`, sales channels with net prices, online order import (once per channel order id), stock reservation that no other dispatch can take, payment marking, allocation of arrived stock, cancellation, the order timeline and the E-commerce screens. It was chosen to need none of the open decisions below. Verified with the full SQLite suite, the commerce flows on PostgreSQL 17, `scripts/verify-migrations.sh`, Vitest and `npm run build`. Second slice on 2026-11-29, again needing no open decision: adjustments, transfers and supplier returns can no longer take reserved stock (and the dispatch re-check now counts the movement it guards), safety stock per listing, refusal of orders a channel without backorders cannot cover, reservation on payment and expiry of unpaid reservations (module settings), and delivery confirmation. The rest of the phase followed on 2026-11-29 after the decisions below: catalog, customers and privacy, order totals and VAT, promotions, storefront API and connector with the outbox, payments (Stripe and manual), fulfilment, returns, and accounting and reports. Verified with the full SQLite suite, every e-commerce flow on PostgreSQL 17 (including the warehouse lock test), `scripts/verify-migrations.sh`, Vitest and `npm run build`. Gift cards followed the same day (decided then). Still open: the Lending profile (Phase 10) and a manual pass in a browser and on a phone.
 
-### Decisions to make before implementation
+### Decisions (taken 2026-11-29)
 
-- [ ] Customer types: consumers (B2C), businesses (B2B), or both. Consumer selling adds the 14-day right of withdrawal, tax-inclusive prices, consumer privacy rules and guest checkout.
-- [ ] Storefront: does the system serve a webshop through a public storefront API (catalog, cart, checkout) for a separate frontend, or only receive orders from an existing shop platform (Shopify, WooCommerce, Magento) or marketplaces (Amazon, eBay, Allegro, Etsy)? This sets the security and scaling work.
-- [ ] Which shop platforms, marketplaces and carriers to connect first. Each connector is its own task.
-- [ ] Payment providers (for example Stripe, Adyen, Mollie, PayPal) and methods (card, wallets, bank transfer, buy now pay later, cash on delivery). Card data never touches the system, which keeps it in PCI DSS SAQ A scope.
-- [ ] Countries sold to and VAT treatment: EU distance sales under OSS (destination VAT), IOSS for imports, and non-EU countries.
-- [ ] Fulfilment model: own warehouses, a third-party logistics provider (3PL), dropshipping by suppliers, or a mix.
-- [ ] Expected volume (orders per day, SKUs, peak days). Above a few hundred orders a day, connector sync and webhooks need a background queue and the outbox, not request-time work.
-- [ ] Product complexity: variants (size, colour), bundles and kits, digital goods, made-to-order items, serial or batch numbers, expiry dates.
-- [ ] Email to customers: order confirmations and shipping notices need outgoing mail, and `symfony/mailer` is blocked by Composer's security advisories on `symfony/mime`. Options: an HTTP email API, the shop platform sending its own emails, or waiting for a fixed release.
+- [x] Customer types: both consumers (B2C) and businesses (B2B). Consumers are persons, optionally linked to a business client for B2B accounts; consumer orders get tax-inclusive prices, the 14-day withdrawal period, guest checkout and privacy export and erasure.
+- [x] Storefront: both. A public storefront API (catalog, cart, checkout) for a separate webshop frontend, isolated from the JWT API, and inbound connectors for shop platforms and marketplaces.
+- [x] Payment provider: Stripe first (payment intents, capture, refunds, signed webhooks, payouts), plus bank transfer and cash on delivery as manual methods. Card data never touches the system (PCI DSS SAQ A). Tested against recorded responses only.
+- [x] Connectors and carriers: a generic signed JSON connector that any platform can post orders to and that receives stock, price and tracking pushes through the outbox, and a manual carrier behind a carrier interface. Named platforms and carriers come later, one task each.
+- [x] Countries and VAT (default, change if needed): EU OSS destination VAT for consumer distance sales through the jurisdiction rules and tax codes, reverse charge for EU businesses with a VAT number, IOSS for low-value imports, net prices outside the EU.
+- [x] Fulfilment (default): own warehouses first, with 3PL and dropship hand-off through the carrier and connector interfaces.
+- [x] Volume (default): connector sync and webhooks go through an event outbox processed by a console worker, never request-time calls.
+- [x] Products (default): variants, bundles and kits, and digital goods. Serial and batch numbers and expiry dates stay out of this phase.
+- [x] Customer email (default): no outgoing mail while `symfony/mailer` is blocked. Order and shipping notices go out as signed webhooks for the storefront or shop platform to send.
+- [x] Gift cards: build them (user, 2026-11-29). Multi-purpose vouchers only (VAT when spent; single-purpose vouchers are not modelled), no expiry unless the payments setting asks for one, sold in an order of their own, and the code delivered by the channel from the signed webhook (no mail).
 
 ### Business profiles (admin settings)
 
@@ -477,110 +478,118 @@ Status: business profiles implemented on 2026-11-29: catalog, switching with pre
 ### Module and roles
 
 - [x] `ecommerce` module (channels, channel prices, online orders and reservations; needs `sales`, `inventory` and `invoices`; off by default; route prefix `api_ecommerce_`).
-- [ ] Modules, all off by default: `payments` (payment providers, captures, refunds, payouts; needs `ecommerce`), `fulfilment` (pick, pack, ship, carriers; needs `inventory`), `promotions` (needs `ecommerce`).
+- [x] `promotions` module (needs `ecommerce`, off by default, in the E-commerce profile).
+- [x] `payments` module (Stripe, captures, refunds, payouts; needs `ecommerce`, off by default, in the E-commerce profile) with settings `capture_on_shipment`, `bank_transfer`, `cash_on_delivery` and `refund_limit`.
+- [x] `fulfilment` module (pick, pack, ship, carriers, rates, partners; needs `sales` and `inventory`, off by default, in the E-commerce profile with its own Fulfilment section).
 - [x] `ROLE_ECOMMERCE_MANAGER` (channels and prices; inherits customer service), `ROLE_CUSTOMER_SERVICE` (online orders: import, payment, allocation, cancellation), with warehouse work under `ROLE_INVENTORY` and money under `ROLE_FINANCE`, all inherited by `ROLE_ADMIN` and assignable with `app:user:roles`.
 - [x] Every new route classified in `ApiAccessPolicyTest` (`CUSTOMER_SERVICE_ROUTES`, `ECOMMERCE_MANAGER_ROUTES`), with the role hierarchy pinned.
-- [ ] Public storefront and webhook routes in their own group with no user session.
+- [x] Public storefront (`api_storefront_`) and connector (`api_connectors_`) routes in their own firewall with no user session; only the module switch applies to them, not role limits (`ModuleCatalog::PUBLIC_ROUTE_PREFIXES`).
 - [x] Module settings: reserve stock on payment instead of import (`reserve_on_payment`) and release unpaid orders' reservations after a number of hours (`unpaid_reservation_hours`, 0 keeps them).
-- [ ] Module settings still to come with their features: default channel, order number prefix, refund limit without finance approval, and the return window in days.
+- [x] Module settings: refund limit without finance approval (`payments.refund_limit`) and the return window in days (`ecommerce.return_window_days`).
+- [x] Module settings: default channel for manual order entry (`ecommerce.default_channel`) and order number prefix (`ecommerce.order_number_prefix`, a new text setting type).
 
 ### Catalog for online selling
 
-- [ ] Products with variants: variant attributes (size, colour), one SKU, barcode (GTIN/EAN) and stock item per variant, and prices on the variant.
-- [ ] Sellable product data: categories, images (through the existing file storage and virus scanning), rich description, weight and dimensions for shipping, HS code and country of origin for customs.
+- [x] Products with variants: catalog items name up to three variant attributes (size, colour); each variant is a product with its own SKU, barcode (GTIN-8/12/13/14, check digit verified, unique), stock and price, and attribute values unique per item (`CatalogItem`, `CatalogService::addVariants()`, all or none).
+- [x] Sellable product data: categories (three levels), pictures (JPEG/PNG/WebP detected from content, ClamAV when configured, alt text required, stored under `var/project-documents/catalog`), Markdown description, weight and dimensions, HS code and country of origin.
 - [x] One net price per product and channel, in the channel currency (`channel_listing`, integer minor units).
-- [ ] Price lists per currency, tax-inclusive prices, sale prices and validity dates.
+- [x] Price lists per currency (one channel per currency, listing per product), tax-inclusive channels (`prices_include_tax`, fixed once the channel has orders), and sale prices with optional start and end; imports without a price charge the price running at that moment.
 - [x] Availability per channel: published or hidden, and sellable stock (on hand minus active reservations) in the channel's warehouse (`GET /api/ecommerce/channels/{id}/availability`, what a connector would push).
 - [x] Safety stock per listing, kept back from what the channel is offered (`safety_stock`; placed orders may still use it), and refusing an import that a channel without backorders cannot cover from free stock (409, nothing stored).
-- [ ] Bundles and kits that consume their component stock, and digital goods without shipping.
-- [ ] Catalog import and export (CSV), with formula-injection protection on export.
+- [x] Bundles and kits that reserve, dispatch and take back their components' stock (`StockUnits`; each sales and shipment line keeps the components it was sold with), and digital goods without stock. Neither can hold stock of its own (`StockLedger`), and a product's kind is fixed once it has moved stock or is part of a bundle.
+- [x] Catalog import and export (CSV, matched by SKU, dry run, all or nothing with every faulty row reported), with formula-injection protection on export.
 
 ### Customers
 
-- [ ] Consumer customers as persons (name, email, phone, addresses), separate from business clients but able to be linked to one for B2B accounts.
-- [ ] Several shipping addresses and a billing address, guest customers matched by email, and marketing consent recorded with its date and source.
-- [ ] Privacy: export of a customer's data, and erasure that anonymizes personal data while keeping the orders and invoices the law requires.
+- [x] Consumer customers as persons (name, email, phone, addresses), separate from business clients but able to be linked to one for B2B accounts, whose orders then bill that client (`Customer`, `CustomerService`, `/api/ecommerce/customers`).
+- [x] Several shipping and billing addresses (one default per kind), guest customers matched by email on import, and marketing consent recorded with its date and source in an append-only history (`ConsentRecord`).
+- [x] Privacy: export of a customer's data (JSON download, audit-logged), and erasure by e-commerce managers that anonymizes the customer, their addresses and the personal details on their orders while keeping lines, amounts, country, invoices and consent proof; refused while an order is still being handled.
 
 ### Channels and orders
 
 - [x] Channel register: own webshop, shop platform or marketplace, with code, currency (fixed once it has orders), the client account its orders bill to, one warehouse it sells from, backorder setting and active flag.
-- [ ] Several warehouses per channel, tax behaviour and connector credentials (stored encrypted).
+- [x] Tax behaviour (tax-inclusive or net) and connector credentials: the connector signing secret and webhook secrets are stored encrypted (`SecretBox`, libsodium), storefront API keys only as SHA-256 hashes; all are shown once.
+- [x] Several warehouses per channel: the main warehouse, then further ones by priority (`ChannelWarehouse`); reservation locks them in id order and takes stock by priority, and sellable stock adds them up.
 - [x] Online orders: channel and external order id (imported once; a repeated import returns the stored order), customer name and email, shipping address, lines with their price as charged (or the channel price), and the payment state. Each runs as an ordinary sales order billed to the channel's client account (`OnlineOrderService`).
-- [ ] Billing address, tax snapshots, shipping charges and discounts on online orders.
+- [x] Tax snapshots, shipping charges and discounts on online orders: `OrderTotals` fixes treatment, tax code, rate, discount shares, shipping, net, tax and gross at import (`online_order.totals`); the order total is what the customer pays.
+- [x] Structured shipping and billing addresses on online orders, with the destination country kept for tax (free-text shipping addresses still accepted).
 - [x] Order lifecycle: payment pending or paid, fulfilment from the sales order (not shipped, partly shipped, shipped, invoiced), cancellation until something has shipped, and an append-only timeline (imported, reserved, stock short, paid, dispatched, cancelled).
 - [x] Delivery confirmation once the whole order has shipped (`POST /api/ecommerce/orders/{id}/delivered`, `delivered_at`, timeline event).
 - [x] Stock reservation when an order is imported, as far as stock allows; arrived stock is reserved with "allocate"; cancellation releases it. Reserving and dispatching take the same warehouse row lock, and every dispatch may use only stock not reserved for other orders, checked again under the lock (`StockReservations`). Dispatching an online order's shipment uses up its reservation.
 - [x] Reservation on payment instead of import (by setting); payment reserves whatever the order still needs. Unpaid orders' reservations expire in `app:reminders:run` (status `expired`, timeline event), rechecked under the order and warehouse locks.
-- [ ] Allocation across several warehouses by priority.
-- [ ] Invoices created automatically when an order is paid or shipped (by setting), from the order's snapshots and never recalculated in the browser.
-- [ ] Connectors import orders and push stock levels, prices and shipment tracking, with retries and a sync log per channel.
+- [x] Allocation across several warehouses by priority.
+- [x] Invoices created automatically when an order is paid or has fully shipped (setting `auto_invoice`), as drafts built from the order's totals snapshot and never recalculated (`OnlineOrderInvoicing`); the manual sales order invoice uses the same snapshot. Consumers are named on the invoice and its issued snapshot; cancelling removes a draft invoice and is refused once the invoice is issued.
+- [x] The generic connector imports orders and cancellations (signed, idempotent, `/api/connectors/{code}/…`) and receives stock levels, prices and order events through signed webhooks with retries and backoff; a sync log per channel records every call in and delivery out, and a full resynchronization can be queued. Named platforms come later, one task each.
 
 ### Storefront and integration API (if decided)
 
-- [ ] Public read API for the catalog (published products, prices, availability) with caching.
-- [ ] Cart and checkout API: price and tax calculated on the server, stock checked at checkout, order created with a pending payment.
-- [ ] API keys per channel (stored hashed), CORS per channel origin, rate limits, and no user data in public responses.
-- [ ] Outgoing webhooks for order and shipment events through the event outbox, signed and retried.
+- [x] Public read API for the catalog (published active products grouped by catalog item, current and regular price, availability capped at 50, public pictures by content hash) with `Cache-Control` and ETags.
+- [x] Cart and checkout API: carts hold product and quantity only, price, promotions, shipping and tax are calculated on the server, stock is checked at checkout (channels without backorders refuse short carts), terms must be accepted, and the order is created once with a pending payment (`StorefrontService`).
+- [x] API keys per channel (stored hashed, revocable), CORS per channel origin (preflight included), rate limits per key and per connector channel, a 64 KB body limit (1 MB for connectors), and no data about other customers or costs in public responses.
+- [x] Outgoing webhooks for order, stock and price events through the transactional event outbox (`OutboxMessage`, written in the same transaction), signed (`X-Crm-Signature`, HMAC-SHA256), delivered by `app:outbox:dispatch` with backoff over 8 attempts, then dead and replayable by hand.
 
 ### Payments
 
-- [ ] Payment provider integration: payment intents created on the server, capture on shipment or immediately (by setting), cancellation and refunds.
-- [ ] Incoming provider webhooks with signature verification, idempotent processing by event id, and safe replay.
-- [ ] Payment records per order (method, provider reference, amount, fees, status) feeding the existing `Payment` and invoice settlement.
-- [ ] Payout reconciliation: provider payouts split into sales, fees, refunds and chargebacks, matched to the bank statement line through the existing bank matching.
-- [ ] Cash on delivery and bank transfer as manual methods, and chargebacks with a dispute status.
+- [x] Payment provider integration (`StripeClient`, form-encoded calls with idempotency keys; tested only against recorded responses): payment intents created on the server for the order total, captured immediately or once the order has fully shipped (setting), cancelled when the order is cancelled or a new payment starts, and refunds. Card data never touches the system; the storefront gets the client secret once.
+- [x] Incoming Stripe webhooks (`/api/connectors/payments/stripe`, no user session) with `Stripe-Signature` verification in constant time, processing once per event id (`ProviderEvent`; a replay answers "duplicate"), for payment success, authorization, failure, cancellation, refunds made in the dashboard, disputes and payouts.
+- [x] Payment records per order (`OrderPayment`: provider, method, reference, amount, captured, refunded, fees, status) settling the order's issued invoice through an ordinary `Payment` (card money via the payment provider clearing account, manual payments via cash), on capture or when the invoice is issued.
+- [x] Payout reconciliation: payouts split into charges, refunds, chargebacks, fees and adjustments from Stripe's balance transactions (fees also put on their order payments), posted (bank, fees, clearing), and matched to the bank statement line by hand or automatically when exactly one open line fits within seven days (match type `provider_payout`).
+- [x] Cash on delivery and bank transfer as manual methods (instructions at checkout; customer service records the money), and chargebacks with a dispute status (`PaymentDispute`); a lost chargeback is posted as a loss.
 
 ### Pricing, promotions and tax
 
-- [ ] Discount codes (percentage or fixed, minimum order, validity, usage limits per code and per customer) and automatic promotions (for example buy 2 get 1, free shipping over an amount).
-- [ ] Discounts spread over lines with explicit rounding, so line totals, tax and the order total always agree.
-- [ ] Destination VAT for EU distance sales under OSS, IOSS for low-value imports, tax-inclusive price rounding, and the OSS return report, using the jurisdiction rules and tax codes.
-- [ ] Gift cards as a liability, redeemed like a payment (if decided).
+- [x] Discount codes (percentage or fixed, minimum order, validity, usage limits per code and per customer, checked again under the promotion row lock) and automatic promotions (buy X get Y with the cheapest units free, free shipping over an amount), worked out on the server (`PromotionEngine`) for the own webshop, manual entry and codes; channel imports that send their own discount keep it; cancelling releases the use.
+- [x] Discounts spread over lines with explicit rounding (largest remainder), so line totals, tax and the order total always agree; tax is rounded per line or once per order as the validated rules say, and tax-inclusive orders keep the gross the customer saw.
+- [x] VAT treatment per order (`TaxTreatment`): domestic, OSS destination VAT for EU consumer distance sales (setting `oss_registered`), reverse charge for EU businesses with a VAT number, IOSS for consignments up to EUR 150 into the EU (setting `ioss_registered`), zero-rated export, and untaxed while the jurisdiction's tax rules are not validated. Finance maps destination countries and the zero-rate cases to tax codes (`/api/ecommerce/tax-rates`). Reduced rates per product are not modelled.
+- [x] The OSS return report (OSS and IOSS by destination country and rate, euro orders, less credit notes).
+- [x] Gift cards (decided 2026-11-29): products of kind `gift_card` sold in an order of their own (no shipping, no discount, VAT treatment `voucher`: multi-purpose vouchers carry no VAT when sold), issued one per unit when the order is paid, the code sent once through the signed `gift_card.issued` webhook (only a keyed hash is stored); sold by hand by finance; spent as an order payment (`gift_card` provider, several cards and a rest by another method, under the card row lock) in the storefront, at checkout or by customer service; refunds go back onto the card without approval; blocking, new codes, expiry (setting `gift_card_validity_months`, `app:gift-cards:expire`) and cancelling, after which the selling order's payment may be refunded (`GiftCards`, `PaymentService::redeemGiftCard()`).
 
 ### Fulfilment and shipping
 
-- [ ] Shipping methods and rates by zone, weight and order value, shown at checkout.
-- [ ] Pick lists per warehouse (batch picking), packing with item scan checks, and package weight and dimensions.
-- [ ] Carrier integration for labels and tracking numbers (first carriers to be decided), and a manual carrier for anything else.
-- [ ] Partial shipments, split shipments from several warehouses, and backorders shipped when stock arrives.
-- [ ] 3PL and dropship: orders sent to the logistics provider or supplier, and their shipment confirmations imported back.
+- [x] Shipping methods and rates by zone (countries), parcel weight and order value, the cheapest fitting rate per method shown at checkout (`ShippingQuotes`); a destination no method serves cannot check out.
+- [x] Packing queue per warehouse (paid online orders with stock held there, and business orders), pick lists per warehouse (batch picking, bundles as components, one list per order), packing with item scan checks by barcode or SKU, and parcel weight and dimensions (`FulfilmentService`).
+- [x] Carrier interface (`Carrier`, `CarrierRegistry`) with the manual carrier (tracking number entered by hand); tracking is kept on the shipment and pushed to the channel (`shipment.tracking`). Label-printing carriers come later, one task each.
+- [x] Partial shipments, split shipments from several warehouses (each parcel dispatches from the warehouse it was packed in), and backorders: stock received, returned or found is reserved for waiting orders first come, first served (`BackorderAllocator`).
+- [x] 3PL and dropship partners run a warehouse (`FulfilmentPartner`): paid orders held there are sent to them once (signed, through the outbox), and they send back signed shipment confirmations (recorded and dispatched from their warehouse) and stock levels (booked as adjustments, never below what is reserved).
 
 ### Returns and refunds
 
-- [ ] Return requests from customer service or the channel, with reason, inside the return window or the legal withdrawal period.
-- [ ] Receiving a return through the existing inventory returns: inspection, restock to sellable stock or write-off, with valuation.
-- [ ] Refunds through the payment provider (goods, shipping, partial), linked to a credit note. Refunds above the module limit need finance approval.
-- [ ] Exchanges handled as a return plus a new order.
+- [x] Return requests (`ReturnRequest`, RMA numbers) from customer service or the channel connector (`/api/connectors/{code}/returns`), with reason, only for dispatched items, inside the return window (consumers always get the 14-day withdrawal period from delivery); late returns only with an e-commerce manager's reason.
+- [x] Receiving a return through the existing inventory customer returns of the shipments the items left with: inspection per line, restock to sellable stock or write-off right after (adjustment), valued either way; waiting backorders are served from what is restocked.
+- [x] Refunds of returns (goods, optionally shipping, partial quantities) worked out from the order's fixed totals, through the payment rules, then a credit note of exactly the refunded amount on the issued invoice. A refund of a settled payment reopens the invoice balance (`InvoiceSettlement`), which the credit note settles again.
+- [x] Refunds through the payment provider or by finance for manual methods (`PaymentRefund`), any amount up to what was captured; above the `refund_limit` they wait for a finance user other than the requester. Cancelling a paid order requests its refund.
+- [x] Exchanges handled as a return plus a new order for the replacement at no charge.
 
 ### Accounting and reporting
 
-- [ ] Postings for online sales per channel, the payment provider clearing account, provider fees, refunds, chargebacks and gift card liability, skipped while `accounting` is off like the existing postings.
-- [ ] Reconciliation of orders, invoices, payments and payouts in the ledger reconciliation report.
-- [ ] Reports: sales by channel, product and country, average order value, gross margin per order (with valuation cost), return rate by product and reason, stock cover and slow movers, and OSS VAT by country.
+- [x] Postings for online sales per channel (a channel may post its invoices' revenue, and its credit notes' reversals, to its own revenue account), the payment provider clearing account (card receipts), provider fees and payouts (`provider_payout`), refunds (`payment_refund`) and lost chargebacks (`payment_chargeback`), skipped while `accounting` is off like the existing postings; all three are in `LedgerReconciliationService`.
+- [x] Gift card liability (role `gift_card_liability`): a gift card order's invoice and credit notes book the liability instead of revenue, cards sold by hand debit cash (`gift_card_issue`), spending settles the receivable from the liability, expiry moves the rest to revenue as breakage (`gift_card_expiry`), cancelling a hand-sold card pays it back (`gift_card_void`); all in `LedgerReconciliationService`, plus a liability check of the cards against the ledger (`/api/payments/gift-cards/liability`). Gift card sales are left out of the sales reports.
+- [x] Reconciliation of orders, invoices, payments and payouts in the ledger reconciliation report (`online` section: paid orders not invoiced, payments not on their invoice, card payments not paid out after seven days, payouts not matched to the bank).
+- [x] Reports (`EcommerceReports`, `/api/ecommerce/reports/…`): sales by channel, product and country with average order value; gross margin per order with valued dispatch cost, returns and provider fees (finance only); return rate by product and returns by reason; stock cover and slow movers per channel; and OSS/IOSS VAT by country and rate less credit notes (finance only).
 
 ### Frontend
 
 - [x] E-commerce section: order queue with filters and the next step per order, order detail with reserved and waiting stock, payment, allocation, cancellation and the timeline, manual order entry, and channels with their prices (managers).
-- [ ] Catalog with variants, channel sync status and customers.
-- [ ] Fulfilment screens for the warehouse (pick, pack, ship), usable on a handheld scanner or phone.
-- [ ] Returns and refunds screens for customer service, and promotions for e-commerce managers.
+- [x] Catalog with variants (matrix builder), channel integration and sync status (keys, connector, webhooks, deliveries, sync log) and customers.
+- [x] Fulfilment screens for the warehouse (queue, pick lists, scan-to-pack with a running tally, parcel and tracking, ship), laid out for a phone or handheld scanner; set-up of shipping methods, channel warehouses and partners.
+- [x] Returns and refunds screens for customer service (on the order), receiving returns in the Fulfilment section, refund approval and payouts for finance, and promotions for e-commerce managers.
 - [x] Settings → Business profiles with the change preview.
-- [ ] All screens hidden when their profile or module is off; amounts are decimal strings and totals always come from the API.
-- [ ] Vitest coverage for price, discount and tax display helpers, variant matrix building and profile helpers.
+- [x] All screens hidden when their profile or module is off (E-commerce, Fulfilment section; Promotions and Payments tabs); amounts are decimal strings and totals always come from the API.
+- [x] Vitest coverage for order state, safety stock, variant matrix building, addresses, promotions, payments, integration, fulfilment tally, returns and profile helpers.
 
 ### Security
 
-- [ ] Public endpoints (storefront, webhooks) isolated from the JWT API: their own firewall, no session, strict input validation, rate limits and body size limits.
-- [ ] Connector and provider secrets encrypted at rest and never returned by the API; webhook signatures verified with constant-time comparison.
-- [ ] Customer personal data minimized in logs and audit entries.
+- [x] Public endpoints (storefront, connectors) isolated from the JWT API: their own firewall, no session, strict input validation, rate limits and body size limits.
+- [x] Connector and webhook secrets encrypted at rest and never returned by the API after creation; signatures verified with constant-time comparison and a five-minute window.
+- [x] Customer personal data minimized in logs and audit entries: audit entries name orders and customers by id, never by name, email or address (checked in `EcommerceFlowTest` and `CustomerFlowTest`); erasure references stay on the record, not in the log.
 
 ### Verification
 
 - [x] Backend tests on SQLite and PostgreSQL 17 for import idempotency, reservation, short orders and allocation, dispatch refusing reserved stock, cancellation releasing it, roles and the module switch (`EcommerceFlowTest`).
-- [ ] Backend tests for reservation under real concurrency, order totals with discounts and tax-inclusive rounding, webhook idempotency and replay, refunds and credit notes, payout reconciliation, and profile switching.
-- [ ] `scripts/verify-migrations.sh` for the new migrations, with CHECK constraints for states and amounts.
-- [ ] Contract tests for each connector against recorded provider responses; no live provider calls in the test suite.
-- [ ] `npm run build` and `npm test`.
+- [x] Backend tests for reservation under real concurrency (`EcommerceLockingTest`, PostgreSQL: reserving and stock movements wait for the same warehouse row lock), order totals with discounts and tax-inclusive rounding (`OrderTotalsTest`, `OrderTaxFlowTest`), webhook idempotency and replay (`StorefrontFlowTest`, `PaymentFlowTest`), refunds and credit notes (`ReturnFlowTest`), payout reconciliation (`PaymentFlowTest`) and profile switching (`BusinessProfileFlowTest`).
+- [x] `scripts/verify-migrations.sh` for the new migrations (`Version20261129120000` to `…210000`), with CHECK constraints for states and amounts.
+- [x] Contract tests for Stripe (requests sent and recorded responses) and the generic connector and webhooks (signatures, payloads); no live provider calls in the test suite (`RecordedHttp`).
+- [x] `npm run build` and `npm test`.
 - [ ] Manual pass: profile switched on, product with variants, order from a channel, payment, pick, pack and ship, invoice, return, refund and payout reconciliation; fulfilment screens checked on a phone.
 
 ### Known limits of the first slice
