@@ -3,7 +3,7 @@
 namespace App\Tests\Unit\Service\Module;
 
 use App\Service\Module\ModuleCatalog;
-use App\Service\Module\ModuleConfigurator;
+use App\Service\Module\BusinessProfileCatalog;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Routing\Attribute\Route;
 
@@ -54,7 +54,7 @@ final class ModuleCatalogTest extends TestCase
     public function test_only_later_additions_default_to_off(): void
     {
         $off = array_values(array_filter(ModuleCatalog::keys(), static fn (string $key): bool => !ModuleCatalog::defaultEnabled($key)));
-        self::assertSame(['construction', 'subcontracting', 'estimating', 'equipment', 'site_safety_quality', 'drawings', 'planning'], $off);
+        self::assertSame(['construction', 'subcontracting', 'estimating', 'equipment', 'site_safety_quality', 'drawings', 'planning', 'ecommerce'], $off);
         foreach (ModuleCatalog::keys() as $key) {
             if (ModuleCatalog::defaultEnabled($key)) {
                 foreach (ModuleCatalog::MODULES[$key]['requires'] as $required) {
@@ -87,13 +87,19 @@ final class ModuleCatalogTest extends TestCase
 
     public function test_presets_contain_their_dependencies_and_settings_defaults_are_valid(): void
     {
-        foreach (ModuleConfigurator::PRESETS as $name => $preset) {
-            foreach ($preset['modules'] as $key) {
+        foreach (array_keys(BusinessProfileCatalog::PRESETS) as $name) {
+            $modules = BusinessProfileCatalog::presetModules($name);
+            foreach ($modules as $key) {
                 self::assertTrue(ModuleCatalog::exists($key), $name);
-                self::assertSame([], array_diff(ModuleCatalog::MODULES[$key]['requires'], $preset['modules']), sprintf('preset %s misses a dependency of %s', $name, $key));
+                self::assertSame([], array_diff(ModuleCatalog::MODULES[$key]['requires'], $modules), sprintf('preset %s misses a dependency of %s', $name, $key));
             }
         }
-        self::assertSame(ModuleCatalog::keys(), ModuleConfigurator::PRESETS['full']['modules']);
+        self::assertSame(ModuleCatalog::keys(), BusinessProfileCatalog::presetModules('full'));
+        // The presets keep exactly the module sets they had before they were built from profiles.
+        self::assertSame(['clients', 'news', 'sales_pipeline', 'projects', 'time_tracking', 'project_operations', 'invoices'], BusinessProfileCatalog::presetModules('projects_invoicing'));
+        self::assertSame(['clients', 'sales_pipeline', 'sales', 'inventory', 'invoices', 'accounting', 'bank'], BusinessProfileCatalog::presetModules('sales_inventory'));
+        self::assertSame(['news', 'organization_structure', 'document_management'], BusinessProfileCatalog::presetModules('documents'));
+        self::assertSame(array_values(array_diff(ModuleCatalog::keys(), ['organization_structure', 'document_management', 'ecommerce'])), BusinessProfileCatalog::presetModules('construction'));
         foreach (ModuleCatalog::SETTINGS as $key => $settings) {
             self::assertTrue(ModuleCatalog::exists($key));
             foreach ($settings as $definition) {

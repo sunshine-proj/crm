@@ -1,0 +1,45 @@
+import { parseAmount } from "./construction";
+
+/** E-commerce API shapes (GET /api/ecommerce/...). Amounts are decimal strings; totals always come from the API. */
+
+export type ChannelKind = "own_webshop" | "platform" | "marketplace";
+export type Channel = { id: number; code: string; name: string; kind: ChannelKind; currency: string; client_id: number; client_title: string; warehouse_id: number; warehouse_code: string; allow_backorders: boolean; active: boolean };
+export type Listing = { channel_id: number; product_id: number; sku: string; name: string; price: string; published: boolean; product_active: boolean; sellable: number; updated_at: string };
+export type Fulfilment = "open" | "partially_shipped" | "shipped" | "invoiced" | "cancelled";
+export type OnlineOrder = {
+  id: number; channel: { id: number; code: string; name: string }; external_order_id: string; sales_order_id: number; order_number: string;
+  customer_name: string; customer_email: string; shipping_address: string; total: string; currency: string;
+  status: "open" | "cancelled"; payment_status: "pending" | "paid"; payment_reference: string | null; paid_at: string | null;
+  fulfilment: Fulfilment; waiting_for_stock: boolean; cancel_reason: string | null; placed_at: string;
+};
+export type OrderLine = { product_id: number; sku: string; description: string; quantity: number; unit_price: string; line_total: string; reserved: number; waiting: number };
+export type OrderDetail = OnlineOrder & { lines: OrderLine[]; events: { id: number; type: string; message: string; actor: string; created_at: string }[] };
+
+export const channelKindLabels: Record<ChannelKind, string> = { own_webshop: "Own webshop", platform: "Shop platform", marketplace: "Marketplace" };
+export const fulfilmentLabels: Record<Fulfilment, string> = { open: "Not shipped", partially_shipped: "Partly shipped", shipped: "Shipped", invoiced: "Invoiced", cancelled: "Cancelled" };
+
+/** The one next step that matters most for an order in the queue. */
+export function orderState(order: Pick<OnlineOrder, "status" | "payment_status" | "fulfilment" | "waiting_for_stock">): { label: string; tone: "bad" | "warn" | "ok" | "neutral" } {
+  if (order.status === "cancelled") return { label: "Cancelled", tone: "neutral" };
+  if (order.fulfilment === "shipped" || order.fulfilment === "invoiced") return { label: order.payment_status === "paid" ? "Done" : "Shipped, awaiting payment", tone: order.payment_status === "paid" ? "ok" : "warn" };
+  if (order.waiting_for_stock) return { label: "Waiting for stock", tone: "bad" };
+  if (order.payment_status === "pending") return { label: "Awaiting payment", tone: "warn" };
+  return { label: order.fulfilment === "partially_shipped" ? "Partly shipped" : "Ready to ship", tone: "ok" };
+}
+
+export type ImportRow = { sku: string; quantity: string; unit_price: string };
+
+/** Lines for POST /channels/{id}/orders, or a message naming the first invalid row. A blank price uses the channel price. */
+export function importLines(rows: ImportRow[]): { sku: string; quantity: number; unit_price?: string }[] | string {
+  const lines: { sku: string; quantity: number; unit_price?: string }[] = [];
+  for (const [index, row] of rows.entries()) {
+    const sku = row.sku.trim();
+    const quantity = Number(row.quantity.trim());
+    const price = row.unit_price.trim();
+    if (!sku || !/^\d+$/.test(row.quantity.trim()) || quantity < 1 || quantity > 100000) return `Line ${index + 1} needs a SKU and a whole quantity from 1 to 100000.`;
+    if (price !== "" && parseAmount(price) === null) return `Line ${index + 1}: the unit price needs at most two decimals.`;
+    if (lines.some((line) => line.sku.toLowerCase() === sku.toLowerCase())) return `Line ${index + 1} repeats ${sku}; give each product once.`;
+    lines.push(price === "" ? { sku, quantity } : { sku, quantity, unit_price: price });
+  }
+  return lines.length ? lines : "Add at least one line.";
+}

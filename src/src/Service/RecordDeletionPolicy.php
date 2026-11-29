@@ -46,6 +46,7 @@ final class RecordDeletionPolicy
         private readonly EquipmentUsageRepository $equipmentUsage,
         private readonly DrawingRepository $drawings,
         private readonly DelayEventRepository $delays,
+        private readonly \App\Repository\SalesChannelRepository $salesChannels,
     ) {
     }
 
@@ -75,7 +76,8 @@ final class RecordDeletionPolicy
     /** @return list<string> what still depends on the client; empty when it may be deleted */
     public function clientBlockers(Client $client): array
     {
-        return $this->describe(['quotes or orders' => $this->salesDocuments->count(['client' => $client])]);
+        // A sales channel bills its online orders to a client account.
+        return $this->describe(['quotes or orders' => $this->salesDocuments->count(['client' => $client]), 'sales channels' => $this->salesChannels->count(['client' => $client])]);
     }
 
     /**

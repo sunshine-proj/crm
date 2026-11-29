@@ -12,6 +12,7 @@ type ModuleChange = {
   actor: string;
   changed_at: string;
 };
+const emit = defineEmits<{ changed: [] }>();
 type Draft = { allowedRoles: string[]; settings: Record<string, number | boolean> };
 
 const overview = ref<ModulesOverview | null>(null);
@@ -87,7 +88,7 @@ function applyPreset() {
   if (!chosen || !preview) return;
   const summary = [preview.on.length ? `Turn on: ${preview.on.join(", ")}.` : "", preview.off.length ? `Turn off: ${preview.off.join(", ")}.` : ""].filter(Boolean).join("\n");
   if (!window.confirm(`Apply "${chosen.label}"?\n${summary || "No change."}\nData of turned-off modules is kept.`)) return;
-  void run("preset", () => apiRequest(`/settings/modules/presets/${chosen.key}`, { method: "POST" }), `"${chosen.label}" applied.`);
+  void run("preset", () => apiRequest(`/settings/modules/presets/${chosen.key}`, { method: "POST" }), `"${chosen.label}" applied.`).then(() => emit("changed"));
 }
 
 function restore(change: ModuleChange) {
@@ -132,7 +133,8 @@ onMounted(load);
         <p v-if="presetPreview" class="muted">
           <template v-if="presetPreview.on.length">Turns on {{ presetPreview.on.join(", ") }}. </template>
           <template v-if="presetPreview.off.length">Turns off {{ presetPreview.off.join(", ") }}.</template>
-          <template v-if="!presetPreview.on.length && !presetPreview.off.length">Matches the current setup.</template>
+          <template v-if="!presetPreview.on.length && !presetPreview.off.length">Matches the current setup. </template>
+          <template v-if="selectedPreset?.profiles.length">Switches on the business profile{{ selectedPreset.profiles.length === 1 ? "" : "s" }} {{ selectedPreset.profiles.map((item) => item.label).join(", ") }}, and every other profile off.</template>
         </p>
       </div>
 

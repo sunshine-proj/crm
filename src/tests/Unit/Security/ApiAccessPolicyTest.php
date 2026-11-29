@@ -38,7 +38,7 @@ final class ApiAccessPolicyTest extends TestCase
         'api_operations_expense_decision', 'api_operations_expense_reimbursements_list',
         'api_operations_documents_list', 'api_operations_documents_upload', 'api_operations_documents_download',
         'api_operations_documents_delete',
-        'api_organization_settings_show', 'api_modules_list',
+        'api_organization_settings_show', 'api_modules_list', 'api_modules_profiles_list',
         'api_projects_list', 'api_projects_managers', 'api_projects_create', 'api_projects_show',
         'api_projects_milestones_list', 'api_projects_milestones_create', 'api_projects_milestones_complete',
         'api_projects_update', 'api_projects_delete',
@@ -216,7 +216,7 @@ final class ApiAccessPolicyTest extends TestCase
         'api_records_revisions_list', 'api_records_revisions_restore',
 
         'api_operations_user_cost_rate',
-        'api_modules_update', 'api_modules_preset', 'api_modules_history', 'api_modules_restore',
+        'api_modules_update', 'api_modules_preset', 'api_modules_history', 'api_modules_restore', 'api_modules_profiles_preview', 'api_modules_profiles_update',
         'api_organization_settings_update', 'api_organization_settings_restore',
         'api_org_units_create', 'api_org_units_update', 'api_org_units_archive', 'api_org_units_restore', 'api_org_units_delete',
         'api_org_positions_create', 'api_org_positions_update', 'api_org_positions_archive', 'api_org_positions_delete',
@@ -235,12 +235,21 @@ final class ApiAccessPolicyTest extends TestCase
     ];
 
     /** Routes reachable without a token. */
+    /** Online orders: ROLE_CUSTOMER_SERVICE (e-commerce managers and administrators inherit it). */
+    private const CUSTOMER_SERVICE_ROUTES = [
+        'api_ecommerce_channels_list', 'api_ecommerce_listings_list', 'api_ecommerce_availability', 'api_ecommerce_orders_import',
+        'api_ecommerce_orders_list', 'api_ecommerce_orders_show', 'api_ecommerce_orders_payment', 'api_ecommerce_orders_allocate', 'api_ecommerce_orders_cancel',
+    ];
+
+    /** Sales channels and channel prices: ROLE_ECOMMERCE_MANAGER. */
+    private const ECOMMERCE_MANAGER_ROUTES = ['api_ecommerce_channels_create', 'api_ecommerce_channels_update', 'api_ecommerce_listings_save'];
+
     private const PUBLIC_ROUTES = ['api_login'];
 
     public function test_every_api_route_is_classified_and_declares_the_expected_role(): void
     {
         $routes = $this->declaredRoutes();
-        $classified = [...self::USER_ROUTES, ...self::FINANCE_ROUTES, ...self::INVENTORY_ROUTES, ...self::DMS_ADMIN_ROUTES, ...self::QUANTITY_SURVEYOR_ROUTES, ...self::ESTIMATOR_ROUTES, ...self::SITE_MANAGER_ROUTES, ...self::HSE_ROUTES, ...self::ADMIN_ROUTES, ...self::RECORD_LEVEL, ...self::PUBLIC_ROUTES];
+        $classified = [...self::USER_ROUTES, ...self::FINANCE_ROUTES, ...self::INVENTORY_ROUTES, ...self::DMS_ADMIN_ROUTES, ...self::QUANTITY_SURVEYOR_ROUTES, ...self::ESTIMATOR_ROUTES, ...self::SITE_MANAGER_ROUTES, ...self::HSE_ROUTES, ...self::CUSTOMER_SERVICE_ROUTES, ...self::ECOMMERCE_MANAGER_ROUTES, ...self::ADMIN_ROUTES, ...self::RECORD_LEVEL, ...self::PUBLIC_ROUTES];
 
         self::assertSame([], array_values(array_diff(array_keys($routes), $classified)), 'Unclassified route: add it to the access policy.');
         self::assertSame([], array_values(array_diff($classified, array_keys($routes))), 'Policy lists a route that no longer exists.');
@@ -260,6 +269,12 @@ final class ApiAccessPolicyTest extends TestCase
         }
         foreach (self::QUANTITY_SURVEYOR_ROUTES as $name) {
             self::assertContains('ROLE_QUANTITY_SURVEYOR', $routes[$name], sprintf('%s must require ROLE_QUANTITY_SURVEYOR.', $name));
+        }
+        foreach (self::CUSTOMER_SERVICE_ROUTES as $name) {
+            self::assertSame(['ROLE_CUSTOMER_SERVICE'], $routes[$name], sprintf('%s must require ROLE_CUSTOMER_SERVICE.', $name));
+        }
+        foreach (self::ECOMMERCE_MANAGER_ROUTES as $name) {
+            self::assertSame(['ROLE_CUSTOMER_SERVICE', 'ROLE_ECOMMERCE_MANAGER'], $routes[$name], sprintf('%s must require ROLE_ECOMMERCE_MANAGER.', $name));
         }
         foreach (self::HSE_ROUTES as $name) {
             self::assertSame(['ROLE_HSE'], $routes[$name], sprintf('%s must require ROLE_HSE.', $name));
@@ -323,6 +338,12 @@ final class ApiAccessPolicyTest extends TestCase
         self::assertContains('ROLE_HSE', $hierarchy->getReachableRoleNames(['ROLE_ADMIN']));
         self::assertContains('ROLE_ESTIMATOR', $hierarchy->getReachableRoleNames(['ROLE_ADMIN']));
         self::assertSame(['ROLE_DMS_ADMIN', 'ROLE_USER'], $hierarchy->getReachableRoleNames(['ROLE_DMS_ADMIN']));
+        self::assertSame(['ROLE_CUSTOMER_SERVICE', 'ROLE_USER'], $hierarchy->getReachableRoleNames(['ROLE_CUSTOMER_SERVICE']));
+        $manager = $hierarchy->getReachableRoleNames(['ROLE_ECOMMERCE_MANAGER']);
+        sort($manager);
+        self::assertSame(['ROLE_CUSTOMER_SERVICE', 'ROLE_ECOMMERCE_MANAGER', 'ROLE_USER'], $manager, 'managers also handle orders');
+        self::assertContains('ROLE_ECOMMERCE_MANAGER', $hierarchy->getReachableRoleNames(['ROLE_ADMIN']));
+        self::assertNotContains('ROLE_ECOMMERCE_MANAGER', $hierarchy->getReachableRoleNames(['ROLE_CUSTOMER_SERVICE']));
     }
 
     public function test_every_role_a_route_requires_can_be_assigned_from_the_console(): void

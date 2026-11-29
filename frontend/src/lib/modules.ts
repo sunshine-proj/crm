@@ -5,7 +5,7 @@ import { apiRequest } from "./api";
 
 export type ModuleKey =
   | "clients" | "news" | "sales_pipeline" | "projects" | "time_tracking" | "project_operations" | "sales" | "inventory"
-  | "invoices" | "accounting" | "bank" | "organization_structure" | "document_management" | "construction" | "subcontracting" | "estimating" | "equipment" | "site_safety_quality" | "drawings" | "planning";
+  | "invoices" | "accounting" | "bank" | "organization_structure" | "document_management" | "construction" | "subcontracting" | "estimating" | "equipment" | "site_safety_quality" | "drawings" | "planning" | "ecommerce";
 
 export type SettingDefinition = { label: string; type: "int" | "bool"; min?: number; max?: number; default: number | boolean };
 
@@ -24,10 +24,15 @@ export type ModuleState = {
   updated_by: string | null;
 };
 
+/** What the active business profiles change in the interface, combined by the API. */
+export type ProfileExperience = { sections: string[]; terms: Record<string, string>; dashboard: { headline: string | null; metrics: string[] } };
+
 export type ModulesOverview = {
   modules: ModuleState[];
   restrictable_roles: string[];
-  presets: { key: string; label: string; modules: ModuleKey[] }[];
+  active_profiles: string[];
+  experience: ProfileExperience;
+  presets: { key: string; label: string; profiles: { key: string; label: string }[]; modules: ModuleKey[] }[];
 };
 
 /** Sidebar sections and the modules that make them useful (any one is enough). Sections not listed are core. */
@@ -40,6 +45,7 @@ export const sectionModules: Record<string, ModuleKey[]> = {
   Construction: ["construction"],
   Estimating: ["estimating"],
   Equipment: ["equipment"],
+  "E-commerce": ["ecommerce"],
   Tasks: ["projects"],
   Timesheet: ["time_tracking"],
   "Time Report": ["time_tracking"],
@@ -64,19 +70,60 @@ export const detailRouteModules: Record<string, ModuleKey | null> = {
 export const roleLabels: Record<string, string> = {
   ROLE_FINANCE: "Finance", ROLE_INVENTORY: "Inventory", ROLE_DMS_ADMIN: "Registry clerk",
   ROLE_QUANTITY_SURVEYOR: "Quantity surveyor", ROLE_SITE_MANAGER: "Site manager", ROLE_ESTIMATOR: "Estimator", ROLE_HSE: "Safety officer",
+  ROLE_ECOMMERCE_MANAGER: "E-commerce manager", ROLE_CUSTOMER_SERVICE: "Customer service",
 };
 
 /** Loaded module states; null until loaded (or when loading failed), in which case nothing is hidden. */
 export const moduleStates = ref<ModuleState[] | null>(null);
 
+/** Business profiles switched on for this installation; null until loaded. */
+export const activeProfiles = ref<string[] | null>(null);
+export const profileExperience = ref<ProfileExperience | null>(null);
+
+/** Sidebar sections in their default order; Dashboard always comes first and Settings last. */
+export const allSections = ["Dashboard", "News", "Clients", "Deals", "Projects", "Project Management", "Construction", "Estimating", "Equipment", "E-commerce", "Tasks", "Timesheet", "Time Report", "Sales", "Inventory", "Operations", "Invoices", "Finance", "Bank", "Documents", "Organization", "Settings"];
+
+/** Default wording of the words a business profile may change. */
+const defaultTerms: Record<string, string> = { client: "Client", clients: "Clients", deal: "Deal", deals: "Deals" };
+const sectionTerms: Record<string, string> = { Clients: "clients", Deals: "deals" };
+
+/** A word in the wording of the active business profiles ("clients" may read "Customers"). */
+export function term(key: string, experience: ProfileExperience | null = profileExperience.value): string {
+  return experience?.terms[key] ?? defaultTerms[key] ?? key;
+}
+
+/** The label shown for a sidebar section; the section name itself stays the internal key. */
+export function sectionLabel(section: string, experience: ProfileExperience | null = profileExperience.value): string {
+  const key = sectionTerms[section];
+  return key ? term(key, experience) : section;
+}
+
+/** Visible sections with the active profiles' sections first (after the dashboard) and Settings last. */
+export function orderSections(sections: string[], experience: ProfileExperience | null = profileExperience.value): string[] {
+  const first = (experience?.sections ?? []).filter((section) => sections.includes(section));
+  const pinnedStart = sections.filter((section) => section === "Dashboard");
+  const pinnedEnd = sections.filter((section) => section === "Settings");
+  const rest = sections.filter((section) => section !== "Dashboard" && section !== "Settings" && !first.includes(section));
+  return [...pinnedStart, ...first, ...rest, ...pinnedEnd];
+}
+
 export async function loadModules(): Promise<ModulesOverview> {
   const overview = await apiRequest<ModulesOverview>("/settings/modules", {}, "Unable to load the module configuration.");
   moduleStates.value = overview.modules;
+  activeProfiles.value = overview.active_profiles ?? [];
+  profileExperience.value = overview.experience ?? null;
   return overview;
 }
 
 export function resetModules(): void {
   moduleStates.value = null;
+  activeProfiles.value = null;
+  profileExperience.value = null;
+}
+
+/** Whether a business profile is switched on. Unlike modules, unknown means off: profiles only add emphasis. */
+export function hasProfile(key: string, active: string[] | null = activeProfiles.value): boolean {
+  return active?.includes(key) ?? false;
 }
 
 /** Enabled and visible to the signed-in user. Before the configuration is known everything counts as available. */

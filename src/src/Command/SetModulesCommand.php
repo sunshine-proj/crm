@@ -2,6 +2,8 @@
 
 namespace App\Command;
 
+use App\Service\Module\BusinessProfileCatalog;
+use App\Service\Module\BusinessProfileSwitch;
 use App\Service\Module\ModuleCatalog;
 use App\Service\Module\ModuleChangeRefused;
 use App\Service\Module\ModuleConfigurator;
@@ -17,7 +19,7 @@ use Symfony\Component\Console\Style\SymfonyStyle;
 #[AsCommand(name: 'app:modules:set', description: 'Show or change which modules are on: apply a preset, then enable or disable single modules (dependency rules apply).')]
 final class SetModulesCommand extends Command
 {
-    public function __construct(private readonly ModuleConfigurator $configurator, private readonly ModuleGate $gate)
+    public function __construct(private readonly ModuleConfigurator $configurator, private readonly ModuleGate $gate, private readonly BusinessProfileSwitch $profiles)
     {
         parent::__construct();
     }
@@ -25,7 +27,7 @@ final class SetModulesCommand extends Command
     protected function configure(): void
     {
         $this
-            ->addOption('preset', null, InputOption::VALUE_REQUIRED, 'Preset to apply first: '.implode(', ', array_keys(ModuleConfigurator::PRESETS)))
+            ->addOption('preset', null, InputOption::VALUE_REQUIRED, 'Preset to apply first: '.implode(', ', array_keys(BusinessProfileCatalog::PRESETS)))
             ->addOption('enable', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Module key to turn on (repeatable)')
             ->addOption('disable', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Module key to turn off (repeatable)');
     }
@@ -35,7 +37,7 @@ final class SetModulesCommand extends Command
         $io = new SymfonyStyle($input, $output);
         try {
             if (is_string($preset = $input->getOption('preset'))) {
-                $this->configurator->applyPreset($preset, 'console');
+                $this->profiles->applyPreset($preset, 'console');
             }
             foreach ((array) $input->getOption('enable') as $key) {
                 $this->configurator->configure((string) $key, true, null, null, 'console');

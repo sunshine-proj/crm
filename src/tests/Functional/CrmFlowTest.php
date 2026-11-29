@@ -44,7 +44,7 @@ final class CrmFlowTest extends ApiTestCase
         self::assertSame(200, $this->callAs('user', 'GET', '/api/tasks'));
         self::assertCount(1, $this->json());
         self::assertSame(200, $this->callAs('user', 'GET', '/api/dashboard/summary'));
-        self::assertSame(['client_count' => 1, 'active_project_count' => 1, 'open_task_count' => 1], $this->json());
+        self::assertSame(['client_count' => 1, 'active_project_count' => 1, 'open_task_count' => 1, 'metrics' => []], $this->json(), 'no business profile adds figures');
 
         self::assertContains($this->callAs('user', 'DELETE', $uri), [200, 204]);
         self::assertSame(404, $this->callAs('user', 'DELETE', $uri));

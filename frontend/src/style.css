@@ -3824,3 +3824,66 @@ input[type="radio"] {
 .construction-gantt-bar.done {
   opacity: 0.45;
 }
+
+/* Settings → Business profiles */
+.business-profiles {
+  display: grid;
+  gap: 12px;
+  margin: 18px 0 8px;
+}
+.business-profile {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: start;
+  gap: 8px 16px;
+  padding: 16px 18px;
+  border: 1px solid #dce0d8;
+  background: #fff;
+}
+.business-profile.active {
+  border-color: #176b63;
+}
+.business-profile h3 {
+  margin: 0;
+  font-size: 17px;
+}
+.business-profile p {
+  margin: 4px 0 0;
+}
+.business-profile-confirm {
+  grid-column: 1 / -1;
+  padding-top: 8px;
+  border-top: 1px solid #dce0d8;
+}
+@media (max-width: 720px) {
+  .business-profile {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* E-commerce order queue */
+.order-state {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 13px;
+  border: 1px solid #dce0d8;
+}
+.order-state.tone-bad {
+  color: #9b2c1d;
+  border-color: #e7b9ae;
+  background: #fbeee9;
+}
+.order-state.tone-warn {
+  color: #8a5a12;
+  border-color: #ead3a8;
+  background: #fbf4e6;
+}
+.order-state.tone-ok {
+  color: #176b63;
+  border-color: #b7d8d3;
+  background: #eef7f5;
+}
+.finance-table tr.is-selected {
+  background: #f3f6f1;
+}

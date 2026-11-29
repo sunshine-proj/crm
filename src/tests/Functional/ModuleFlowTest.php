@@ -31,13 +31,13 @@ final class ModuleFlowTest extends ApiTestCase
     {
         self::assertSame(200, $this->callAs('user', 'GET', '/api/settings/modules'));
         $modules = array_column($this->json()['modules'], null, 'key');
-        self::assertCount(20, $modules);
-        $later = ['construction', 'subcontracting', 'estimating', 'equipment', 'site_safety_quality', 'drawings', 'planning'];
+        self::assertCount(21, $modules);
+        $later = ['construction', 'subcontracting', 'estimating', 'equipment', 'site_safety_quality', 'drawings', 'planning', 'ecommerce'];
         foreach ($modules as $key => $module) {
             $on = !in_array($key, $later, true);
             self::assertSame([$on, $on], [$module['enabled'], $module['available']], $key.' default state');
         }
-        self::assertSame(['ROLE_FINANCE', 'ROLE_INVENTORY', 'ROLE_DMS_ADMIN', 'ROLE_QUANTITY_SURVEYOR', 'ROLE_SITE_MANAGER', 'ROLE_ESTIMATOR', 'ROLE_HSE'], $this->json()['restrictable_roles']);
+        self::assertSame(['ROLE_FINANCE', 'ROLE_INVENTORY', 'ROLE_DMS_ADMIN', 'ROLE_QUANTITY_SURVEYOR', 'ROLE_SITE_MANAGER', 'ROLE_ESTIMATOR', 'ROLE_HSE', 'ROLE_ECOMMERCE_MANAGER', 'ROLE_CUSTOMER_SERVICE'], $this->json()['restrictable_roles']);
         self::assertSame(404, $this->callAs('admin', 'GET', '/api/construction/projects/1/contract'), 'routes of a module that is off by default are closed');
         self::assertSame(['weekly_capacity_hours' => 40, 'missing_time_reminders' => true], $this->module('user', 'time_tracking')['settings']);
 

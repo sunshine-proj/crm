@@ -3,6 +3,7 @@ import { onMounted, ref } from "vue";
 import { setOrganizationDefaultCurrency } from "../lib/organizationSettings";
 import RecordHistoryPanel from "./RecordHistoryPanel.vue";
 import JurisdictionPanel from "./JurisdictionPanel.vue";
+import BusinessProfilesPanel from "./BusinessProfilesPanel.vue";
 import ModuleSettingsPanel from "./ModuleSettingsPanel.vue";
 
 type Country = { code: string; name: string; default_currency: string };
@@ -41,6 +42,8 @@ const defaultCurrency = ref("");
 const retentionYears = ref(10);
 const isLoading = ref(true);
 const isSaving = ref(false);
+const modulePanelKey = ref(0);
+const profilePanelKey = ref(0);
 const errorMessage = ref("");
 const noticeMessage = ref("");
 
@@ -245,7 +248,9 @@ function formatDate(value: string): string {
         </ol>
       </section>
 
-      <ModuleSettingsPanel v-if="settings.can_manage" />
+      <BusinessProfilesPanel v-if="settings.can_manage" :key="`profiles-${profilePanelKey}`" @changed="modulePanelKey += 1" />
+
+      <ModuleSettingsPanel v-if="settings.can_manage" :key="`modules-${modulePanelKey}`" @changed="profilePanelKey += 1" />
 
       <JurisdictionPanel v-if="settings.can_manage" />
 

@@ -12,6 +12,8 @@ security:
     # verification of subcontractor claims on any project (project managers may do both on their own projects).
     # ROLE_ESTIMATOR: cost database, bills of quantities, estimates and tenders. ROLE_HSE: safety officer - safety and
     # quality records on every project and the inspection checklists.
+    # ROLE_CUSTOMER_SERVICE: online orders (import, payment, stock allocation, cancellation). ROLE_ECOMMERCE_MANAGER:
+    # sales channels and channel prices, and inherits customer service.
     # ROLE_ADMIN keeps configuration, master data, period close, journal reversal and user-management rights.
     role_hierarchy:
         ROLE_FINANCE: ROLE_USER
@@ -21,7 +23,9 @@ security:
         ROLE_SITE_MANAGER: ROLE_USER
         ROLE_ESTIMATOR: ROLE_USER
         ROLE_HSE: ROLE_USER
-        ROLE_ADMIN: [ROLE_FINANCE, ROLE_INVENTORY, ROLE_DMS_ADMIN, ROLE_QUANTITY_SURVEYOR, ROLE_SITE_MANAGER, ROLE_ESTIMATOR, ROLE_HSE, ROLE_USER]
+        ROLE_CUSTOMER_SERVICE: ROLE_USER
+        ROLE_ECOMMERCE_MANAGER: [ROLE_CUSTOMER_SERVICE, ROLE_USER]
+        ROLE_ADMIN: [ROLE_FINANCE, ROLE_INVENTORY, ROLE_DMS_ADMIN, ROLE_QUANTITY_SURVEYOR, ROLE_SITE_MANAGER, ROLE_ESTIMATOR, ROLE_HSE, ROLE_ECOMMERCE_MANAGER, ROLE_CUSTOMER_SERVICE, ROLE_USER]
 
     providers:
         # users_in_memory: { memory: null }

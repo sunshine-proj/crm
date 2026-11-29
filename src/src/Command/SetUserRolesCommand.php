@@ -16,7 +16,7 @@ use Symfony\Component\DependencyInjection\Attribute\Autowire;
 #[AsCommand(name: 'app:user:roles', description: 'Set the application roles of a user (ROLE_FINANCE, ROLE_INVENTORY, ROLE_DMS_ADMIN, ROLE_QUANTITY_SURVEYOR, ROLE_SITE_MANAGER, ROLE_ESTIMATOR, ROLE_HSE, ROLE_ADMIN); ROLE_USER is implicit.')]
 final class SetUserRolesCommand extends Command
 {
-    public const ASSIGNABLE_ROLES = ['ROLE_FINANCE', 'ROLE_INVENTORY', 'ROLE_DMS_ADMIN', 'ROLE_QUANTITY_SURVEYOR', 'ROLE_SITE_MANAGER', 'ROLE_ESTIMATOR', 'ROLE_HSE', 'ROLE_ADMIN'];
+    public const ASSIGNABLE_ROLES = ['ROLE_FINANCE', 'ROLE_INVENTORY', 'ROLE_DMS_ADMIN', 'ROLE_QUANTITY_SURVEYOR', 'ROLE_SITE_MANAGER', 'ROLE_ESTIMATOR', 'ROLE_HSE', 'ROLE_ECOMMERCE_MANAGER', 'ROLE_CUSTOMER_SERVICE', 'ROLE_ADMIN'];
 
     public function __construct(
         private readonly UserRepository $userRepository,

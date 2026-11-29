@@ -61,6 +61,8 @@ final class InventoryController extends AbstractController
         private readonly FinanceCatalog $financeCatalog,
         private readonly InventoryValuationService $valuation,
         private readonly PurchaseApprovalPolicy $approvalPolicy,
+        private readonly \App\Service\Ecommerce\StockReservations $reservations,
+        private readonly \App\Service\Ecommerce\OnlineOrderService $onlineOrderService,
     ) {
     }
 
@@ -324,8 +326,9 @@ final class InventoryController extends AbstractController
         $products = [];
         foreach ($shipment->getItems() as $line) {
             $product = $this->productRepository->find($line['product_id']);
-            if ($product === null || !is_int($line['quantity']) || $line['quantity'] < 1 || $this->stockLedger->onHand($product, $warehouse) < $line['quantity']) {
-                return $this->json(['error' => 'Warehouse stock is insufficient for this shipment.'], JsonResponse::HTTP_CONFLICT);
+            // Stock reserved for other online orders is not available to this shipment.
+            if ($product === null || !is_int($line['quantity']) || $line['quantity'] < 1 || $this->reservations->availableForDispatch($shipment, $product, $warehouse) < $line['quantity']) {
+                return $this->json(['error' => 'Warehouse stock is insufficient for this shipment (stock reserved for online orders does not count).'], JsonResponse::HTTP_CONFLICT);
             }
             $products[] = [$product, $line];
         }
@@ -333,10 +336,18 @@ final class InventoryController extends AbstractController
             $this->entityManager->wrapInTransaction(function () use ($products, $warehouse, $movedAt, $shipment): void {
                 foreach ($products as [$product, $line]) {
                     $this->stockLedger->record($product, $warehouse, 'sales_shipment', -$line['quantity'], 'sales_shipment', $shipment->getId(), $movedAt, $line['description']);
+                    // Re-check under the warehouse lock that record() took: reservations may have changed meanwhile.
+                    if ($this->reservations->availableForDispatch($shipment, $product, $warehouse) < 0) {
+                        throw new \DomainException(sprintf('Stock of %s at %s is reserved for online orders.', $product->getSku(), $warehouse->getCode()));
+                    }
                     if ($this->valuation->isEnabled()) {
                         $this->entityManager->flush();
                         $this->valuation->recordDispatch((int) $shipment->getId(), $product, $warehouse, $line['quantity'], $movedAt);
                     }
+                }
+                $online = $this->reservations->consume($shipment, $warehouse);
+                if ($online !== null) {
+                    $this->onlineOrderService->event($online, 'dispatched', sprintf('Shipment %s dispatched from %s.', $shipment->getReference() ?? '#'.$shipment->getId(), $warehouse->getCode()), $this->getUser()?->getUserIdentifier() ?? 'unknown');
                 }
                 $this->entityManager->flush();
             });

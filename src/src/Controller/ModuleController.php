@@ -6,6 +6,8 @@ use App\Dto\ModuleUpdateInput;
 use App\Entity\OrganizationModuleChange;
 use App\Entity\User;
 use App\Repository\OrganizationModuleChangeRepository;
+use App\Service\Module\BusinessProfileCatalog;
+use App\Service\Module\BusinessProfileSwitch;
 use App\Service\Module\ModuleCatalog;
 use App\Service\Module\ModuleChangeRefused;
 use App\Service\Module\ModuleConfigurator;
@@ -25,6 +27,7 @@ final class ModuleController extends AbstractController
         private readonly ModuleGate $gate,
         private readonly ModuleConfigurator $configurator,
         private readonly OrganizationModuleChangeRepository $changeRepository,
+        private readonly BusinessProfileSwitch $profiles,
     ) {
     }
 
@@ -42,7 +45,9 @@ final class ModuleController extends AbstractController
         return [
             'modules' => array_map(fn (string $key): array => $this->serialize($key, $user instanceof User ? $user : null), ModuleCatalog::keys()),
             'restrictable_roles' => ModuleCatalog::RESTRICTABLE_ROLES,
-            'presets' => array_map(static fn (string $key, array $preset): array => ['key' => $key, 'label' => $preset['label'], 'modules' => $preset['modules']], array_keys(ModuleConfigurator::PRESETS), array_values(ModuleConfigurator::PRESETS)),
+            'active_profiles' => $this->profiles->activeKeys(),
+            'experience' => BusinessProfileCatalog::experience($this->profiles->activeKeys()),
+            'presets' => array_map(static fn (string $key, array $preset): array => ['key' => $key, 'label' => $preset['label'], 'profiles' => array_map(static fn (string $profile): array => ['key' => $profile, 'label' => BusinessProfileCatalog::PROFILES[$profile]['label']], $preset['profiles']), 'modules' => BusinessProfileCatalog::presetModules($key)], array_keys(BusinessProfileCatalog::PRESETS), array_values(BusinessProfileCatalog::PRESETS)),
         ];
     }
 
@@ -65,7 +70,7 @@ final class ModuleController extends AbstractController
     public function applyPreset(string $preset): JsonResponse
     {
         try {
-            $changed = $this->configurator->applyPreset($preset, $this->actor());
+            $changed = $this->profiles->applyPreset($preset, $this->actor());
         } catch (ModuleChangeRefused $refused) {
             return $this->refusal($refused);
         }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { isEstimatorToken, isFinanceToken, isQuantitySurveyorToken } from "./lib/session";
+import { isCustomerServiceToken, isEstimatorToken, isFinanceToken, isQuantitySurveyorToken } from "./lib/session";
 import DashboardPage from "./components/DashboardPage.vue";
 import NewsPage from "./components/NewsPage.vue";
 import ClientsPage from "./components/ClientsPage.vue";
@@ -11,6 +11,7 @@ import TimesheetPage from "./components/TimesheetPage.vue";
 import TimeReportPage from "./components/TimeReportPage.vue";
 import ConstructionPortfolioPage from "./components/ConstructionPortfolioPage.vue";
 import EstimatingPage from "./components/EstimatingPage.vue";
+import EcommercePage from "./components/EcommercePage.vue";
 import EquipmentPage from "./components/EquipmentPage.vue";
 import InvoicesPage from "./components/InvoicesPage.vue";
 import SalesPage from "./components/SalesPage.vue";
@@ -29,7 +30,7 @@ import DocumentsPage from "./components/DocumentsPage.vue";
 import DocumentDetailPage from "./components/DocumentDetailPage.vue";
 import AcknowledgementBoard from "./components/AcknowledgementBoard.vue";
 import { setOrganizationDefaultCurrency } from "./lib/organizationSettings";
-import { detailRouteModules, hasModule, loadModules, moduleStates, resetModules, sectionVisible } from "./lib/modules";
+import { allSections, detailRouteModules, hasModule, loadModules, moduleStates, orderSections, profileExperience, resetModules, sectionLabel, sectionVisible } from "./lib/modules";
 
 type LoginResponse = {
   token: string;
@@ -57,17 +58,17 @@ function openSection(section: string) {
 }
 const organizationSettingsReady = ref(false);
 const organizationSettingsError = ref("");
-const allSections = ["Dashboard", "News", "Clients", "Deals", "Projects", "Project Management", "Construction", "Estimating", "Equipment", "Tasks", "Timesheet", "Time Report", "Sales", "Inventory", "Operations", "Invoices", "Finance", "Bank", "Documents", "Organization", "Settings"];
 const isFinance = computed(() => isFinanceToken(token.value));
 const isSurveyor = computed(() => isQuantitySurveyorToken(token.value));
 const isEstimator = computed(() => isEstimatorToken(token.value));
-const sections = computed(() => allSections.filter((section) => ((section !== "Finance" && section !== "Bank") || isFinance.value) && (section !== "Construction" || isSurveyor.value) && (section !== "Estimating" || isEstimator.value) && sectionVisible(section, moduleStates.value)));
+const isCustomerService = computed(() => isCustomerServiceToken(token.value));
+const sections = computed(() => orderSections(allSections.filter((section) => ((section !== "Finance" && section !== "Bank") || isFinance.value) && (section !== "Construction" || isSurveyor.value) && (section !== "Estimating" || isEstimator.value) && (section !== "E-commerce" || isCustomerService.value) && sectionVisible(section, moduleStates.value)), profileExperience.value));
 /** Label of the module a blocked section or detail link needs, or null when the page may be shown. */
 const unavailableModule = computed(() => {
   const route = detailRoute.value;
   const key = route ? detailRouteModules[route.kind] : null;
   if (key && !hasModule(key, moduleStates.value)) return moduleStates.value?.find((state) => state.key === key)?.label ?? key;
-  if (!route && !sectionVisible(activeSection.value, moduleStates.value)) return activeSection.value;
+  if (!route && !sectionVisible(activeSection.value, moduleStates.value)) return sectionLabel(activeSection.value, profileExperience.value);
   return null;
 });
 const pageComponents = {
@@ -82,6 +83,7 @@ const pageComponents = {
   "Time Report": TimeReportPage,
   Construction: ConstructionPortfolioPage,
   Estimating: EstimatingPage,
+  "E-commerce": EcommercePage,
   Equipment: EquipmentPage,
   Sales: SalesPage,
   Invoices: InvoicesPage,
@@ -220,6 +222,8 @@ function signOut() {
                       ? "&#8721;"
                     : section === "Equipment"
                       ? "&#9881;"
+                    : section === "E-commerce"
+                      ? "&#9649;"
                     : section === "Tasks"
                       ? "&#10003;"
                     : section === "Timesheet"
@@ -244,7 +248,7 @@ function signOut() {
                                   ? "&#9881;"
                             : "&#36;"
           }}</span>
-          {{ section }}
+          {{ sectionLabel(section, profileExperience) }}
         </button>
       </nav>
       <p class="nav-footnote">Private workspace<br />JWT secured</p>

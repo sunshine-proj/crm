@@ -50,3 +50,15 @@ export function isEstimatorToken(token: string | null): boolean {
   const roles = rolesFromToken(token);
   return roles.includes("ROLE_ESTIMATOR") || roles.includes("ROLE_ADMIN");
 }
+
+/** Customer service (ROLE_CUSTOMER_SERVICE), e-commerce managers (who inherit it) and administrators: online orders. */
+export function isCustomerServiceToken(token: string | null): boolean {
+  const roles = rolesFromToken(token);
+  return roles.includes("ROLE_CUSTOMER_SERVICE") || roles.includes("ROLE_ECOMMERCE_MANAGER") || roles.includes("ROLE_ADMIN");
+}
+
+/** E-commerce managers (ROLE_ECOMMERCE_MANAGER) and administrators: sales channels and channel prices. */
+export function isEcommerceManagerToken(token: string | null): boolean {
+  const roles = rolesFromToken(token);
+  return roles.includes("ROLE_ECOMMERCE_MANAGER") || roles.includes("ROLE_ADMIN");
+}

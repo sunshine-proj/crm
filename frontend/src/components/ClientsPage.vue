@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { term } from "../lib/modules";
 import { whenModule } from "../lib/modules";
 import { computed, onMounted, ref } from "vue";
 import ClientActivityPanel from "./ClientActivityPanel.vue";
@@ -210,10 +211,10 @@ async function deleteClient(client: Client) {
   <div class="page-content">
     <div class="page-heading">
       <div>
-        <p class="eyebrow">Clients</p>
+        <p class="eyebrow">{{ term("clients") }}</p>
         <h1>Your clients.</h1>
       </div>
-      <button class="create-button" type="button" @click="openCreateForm">+ <span>Add client</span></button>
+      <button class="create-button" type="button" @click="openCreateForm">+ <span>Add {{ term("client").toLowerCase() }}</span></button>
     </div>
 
     <p v-if="errorMessage" class="error" role="alert">{{ errorMessage }}</p>
@@ -222,10 +223,10 @@ async function deleteClient(client: Client) {
     <form v-else-if="isFormVisible" class="article-form client-form" @submit.prevent="saveClient">
       <div class="article-form-heading">
         <div>
-          <p class="card-kicker">{{ editingId === null ? "New client" : "Edit client" }}</p>
-          <h2>{{ editingId === null ? "Add a relationship." : "Update client details." }}</h2>
+          <p class="card-kicker">{{ editingId === null ? `New ${term("client").toLowerCase()}` : `Edit ${term("client").toLowerCase()}` }}</p>
+          <h2>{{ editingId === null ? "Add a relationship." : `Update ${term("client").toLowerCase()} details.` }}</h2>
         </div>
-        <button class="close-button" type="button" aria-label="Close client form" @click="isFormVisible = false">
+        <button class="close-button" type="button" :aria-label="`Close ${term('client').toLowerCase()} form`" @click="isFormVisible = false">
           &#10005;
         </button>
       </div>

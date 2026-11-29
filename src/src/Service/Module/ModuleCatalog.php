@@ -99,6 +99,10 @@ final class ModuleCatalog
             'label' => 'Planning', 'description' => 'Schedule with critical path and actual dates, baselines and slippage, look-ahead for site meetings, crew and equipment bookings across projects, and the delay register for extensions of time.',
             'requires' => ['construction'], 'route_prefixes' => ['api_planning_'], 'default_enabled' => false,
         ],
+        'ecommerce' => [
+            'label' => 'E-commerce', 'description' => 'Sales channels (own webshop, shop platforms, marketplaces) with their prices, online orders imported once per channel order, stock reserved for them, payment and cancellation.',
+            'requires' => ['sales', 'inventory', 'invoices'], 'route_prefixes' => ['api_ecommerce_'], 'default_enabled' => false,
+        ],
     ];
 
     /** Route-name prefixes that are always available. */
@@ -129,7 +133,7 @@ final class ModuleCatalog
     ];
 
     /** Roles an administrator may restrict a module to (administrators always see enabled modules). */
-    public const RESTRICTABLE_ROLES = ['ROLE_FINANCE', 'ROLE_INVENTORY', 'ROLE_DMS_ADMIN', 'ROLE_QUANTITY_SURVEYOR', 'ROLE_SITE_MANAGER', 'ROLE_ESTIMATOR', 'ROLE_HSE'];
+    public const RESTRICTABLE_ROLES = ['ROLE_FINANCE', 'ROLE_INVENTORY', 'ROLE_DMS_ADMIN', 'ROLE_QUANTITY_SURVEYOR', 'ROLE_SITE_MANAGER', 'ROLE_ESTIMATOR', 'ROLE_HSE', 'ROLE_ECOMMERCE_MANAGER', 'ROLE_CUSTOMER_SERVICE'];
 
     /**
      * Per-module settings with their type, range and default (today's behavior).
